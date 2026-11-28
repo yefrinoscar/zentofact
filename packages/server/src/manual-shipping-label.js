@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { A4_HEIGHT, A4_WIDTH, LABELS_PER_PAGE } from './shipping-label-sheet.js';
 
@@ -11,6 +12,10 @@ const LINE = rgb(0.78, 0.82, 0.84);
 const PAPER = rgb(1, 1, 1);
 const TEAL = rgb(0.05, 0.45, 0.43);
 const TEAL_SOFT = rgb(0.90, 0.97, 0.96);
+const BLACK = rgb(0, 0, 0);
+
+// Versión monocromática del logo oficial de apps/storefront/public/limbo-logo.svg.
+const LIMBO_PRINT_LOGO = new URL('./assets/limbo-logo-print.png', import.meta.url);
 
 const CARRIER_LABELS = {
   marvisuar: 'Marvisuar',
@@ -107,7 +112,6 @@ function drawManualLabel(page, fonts, order, bounds) {
   const { x, y, width, height } = bounds;
   const headerHeight = 28;
   const number = orderNumber(order);
-  const ownWebLabel = order.channelCode === 'external';
   const seller = String(order.companyName || order.channelAccountName || '').trim();
   const items = itemLines(order);
   const units = items.reduce((total, item) => total + item.quantity, 0);
@@ -122,12 +126,8 @@ function drawManualLabel(page, fonts, order, bounds) {
     x, y: y + height - headerHeight, width, height: headerHeight,
     color: TEAL,
   });
-  const delivery = ownWebLabel ? 'ETIQUETA PROPIA' : wrapPdfText(bold, deliveryLine(order), 8, width - 118, 1)[0] || 'Entrega';
-  const webBrand = safePdfText(bold, seller.toLocaleUpperCase('es-PE'));
-  const brandWidth = width - 30 - bold.widthOfTextAtSize(delivery, 8);
-  const brand = !ownWebLabel ? 'ZENTOFACT'
-    : webBrand && bold.widthOfTextAtSize(webBrand, 8) <= brandWidth ? webBrand : 'TIENDA WEB';
-  page.drawText(brand, {
+  const delivery = wrapPdfText(bold, deliveryLine(order), 8, width - 118, 1)[0] || 'Entrega';
+  page.drawText('ZENTOFACT', {
     x: x + 10,
     y: y + height - 18,
     size: 8,
@@ -165,7 +165,7 @@ function drawManualLabel(page, fonts, order, bounds) {
     color: INK,
   });
 
-  page.drawText(order.channelCode === 'external' ? 'DESTINATARIO' : 'CLIENTE', {
+  page.drawText('CLIENTE', {
     x: x + 12,
     y: y + height - 96,
     size: 6.2,
@@ -250,7 +250,7 @@ function drawManualLabel(page, fonts, order, bounds) {
     });
   }
 
-  if (seller && (!ownWebLabel || brand !== webBrand)) {
+  if (seller) {
     const sellerLine = wrapPdfText(bold, seller, 7, width - 24, 1)[0];
     page.drawText(sellerLine, {
       x: x + width - 12 - bold.widthOfTextAtSize(sellerLine, 7),
@@ -260,6 +260,88 @@ function drawManualLabel(page, fonts, order, bounds) {
       color: MUTED,
     });
   }
+}
+
+function isLimboWebOrder(order) {
+  return order.channelCode === 'external'
+    && /^limbo(?:[.\s]|$)/i.test(String(order.companyName || '').trim());
+}
+
+function drawWebDispatchLabel(page, fonts, order, bounds, logo) {
+  const { regular, bold } = fonts;
+  const { x, y, width, height } = bounds;
+  const left = x + 15;
+  const right = x + width - 15;
+  const top = y + height;
+  const innerWidth = right - left;
+  const rule = (at) => page.drawLine({
+    start: { x: left, y: at },
+    end: { x: right, y: at },
+    thickness: 0.8,
+    color: BLACK,
+  });
+  const text = (value, at, size, font = regular, maxWidth = innerWidth) => {
+    const safe = safePdfText(font, value);
+    if (!safe) return;
+    const fittedSize = Math.min(size, maxWidth / font.widthOfTextAtSize(safe, 1));
+    page.drawText(safe, { x: left, y: at, font, size: fittedSize, color: BLACK });
+  };
+  const label = (title, at) => text(title, at, 8, bold);
+
+  page.drawRectangle({ x, y, width, height, color: PAPER, borderColor: BLACK, borderWidth: 0.7 });
+  if (logo) {
+    const scaled = logo.scaleToFit(128, 30);
+    page.drawImage(logo, { x: left, y: top - 17 - scaled.height, ...scaled });
+  } else {
+    text(order.companyName || 'Tienda web', top - 39, 17, bold, innerWidth - 110);
+  }
+  const kind = 'ETIQUETA PROPIA';
+  page.drawText(kind, {
+    x: right - bold.widthOfTextAtSize(kind, 8),
+    y: top - 32,
+    font: bold,
+    size: 8,
+    color: BLACK,
+  });
+
+  rule(top - 57);
+  label('PEDIDO', top - 75);
+  text(orderNumber(order), top - 106, 27, bold);
+  rule(top - 122);
+
+  label('DESTINATARIO', top - 142);
+  const name = wrapPdfText(bold, customerName(order), 19, innerWidth, 2);
+  name.forEach((line, index) => text(line, top - 165 - index * 21, 19, bold));
+
+  let cursor = top - 191 - (name.length - 1) * 21;
+  label('DIRECCIÓN', cursor);
+  cursor -= 18;
+  const address = shippingAddressLine(order.shipping) || 'Dirección no informada';
+  const addressLines = wrapPdfText(regular, address, 13, innerWidth, 5);
+  addressLines.forEach((line) => {
+    text(line, cursor, 13);
+    cursor -= 16;
+  });
+  const reference = String(order.shipping?.reference || '').trim();
+  if (reference) {
+    const referenceLines = wrapPdfText(regular, `Ref. ${reference}`, 9, innerWidth, 2);
+    referenceLines.forEach((line) => {
+      text(line, cursor, 9);
+      cursor -= 12;
+    });
+  }
+
+  const phone = String(order.shipping?.phone || '').trim() || String(order.customer?.phone || '').trim();
+  if (phone) {
+    const phoneLine = Math.min(y + 70, cursor - 5);
+    label('TELÉFONO', phoneLine);
+    text(phone, phoneLine - 20, 15, bold);
+  }
+
+  rule(y + 23);
+  const items = itemLines(order);
+  const units = items.reduce((total, item) => total + item.quantity, 0);
+  text(`${items.length} producto${items.length === 1 ? '' : 's'} · ${units} unid.`, y + 10, 8, bold);
 }
 
 /** Datos de agencia guardados al registrar una venta con Shaloom. */
@@ -386,18 +468,24 @@ export async function buildManualLabelSheet(orders = []) {
     else regular.push(order);
   }
 
+  const limboLogo = regular.some(isLimboWebOrder) ? await pdf.embedPng(await readFile(LIMBO_PRINT_LOGO)) : null;
   let page = null;
   regular.forEach((order, index) => {
     const slot = index % LABELS_PER_PAGE;
     if (slot === 0) page = newPage();
     const column = slot % 2;
     const row = Math.floor(slot / 2);
-    drawManualLabel(page, fonts, order, {
+    const bounds = {
       x: PAGE_MARGIN + column * (cellWidth + CELL_GAP),
       y: A4_HEIGHT - PAGE_MARGIN - (row + 1) * cellHeight - row * CELL_GAP,
       width: cellWidth,
       height: cellHeight,
-    });
+    };
+    if (order.channelCode === 'external') {
+      drawWebDispatchLabel(page, fonts, order, bounds, isLimboWebOrder(order) ? limboLogo : null);
+    } else {
+      drawManualLabel(page, fonts, order, bounds);
+    }
   });
 
   shalom.forEach(({ order, label }, index) => {
