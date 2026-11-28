@@ -538,6 +538,14 @@ test('resume la dirección de entrega para la fila de la bandeja', () => {
   assert.equal(logisticsAddressSummary(null), '');
 });
 
+test('permite imprimir envíos web sin ofrecer etiquetas para recojo o cancelación', () => {
+  const delivery = { channelCode: 'external', fulfillmentStatus: 'ready_to_ship', shipping: { type: 'envio' } };
+  assert.equal(canPrintLogisticsLabel(delivery), true);
+  assert.equal(canPrintLogisticsLabel({ ...delivery, shipping: { type: 'recojo' } }), false);
+  assert.equal(canPrintLogisticsLabel({ ...delivery, metadata: { storeCancellationHoldAt: '2026-11-28T00:00:00Z' } }), false);
+  assert.equal(canPrintLogisticsLabel({ ...delivery, orderStatus: 'cancelled' }), false);
+});
+
 test('marca como Shalom solo los envíos de la tienda por Shaloom', async () => {
   const { isShalomShipment } = await import('./logistics-inbox.ts');
   assert.equal(isShalomShipment({ channelCode: 'manual', shipping: { type: 'envio', carrier: 'shaloom' } }), true);

@@ -6,6 +6,7 @@ import { useSearchParams } from 'react-router-dom';
 import { Check, CheckCircle2, Copy, FileText, ImageIcon, Loader2, PackageCheck, Printer, RefreshCw } from 'lucide-react';
 import { copyText } from '../../lib/clipboard';
 import { cn } from '../../lib/cn';
+import type { ShalomLabel } from '../../lib/shalom-label';
 import { sellerShortName } from '../../lib/seller-name';
 import falabellaLogo from '../../assets/falabella.png';
 import shalomLogo from '../../assets/shalom.png';
@@ -73,13 +74,14 @@ export type LogisticsOrder = {
   externalOrderId: string;
   externalOrderNumber: string;
   fulfillmentStatus: string;
+  orderStatus?: string;
   stage: LogisticsStage;
   urgency: LogisticsUrgency;
   currency: string;
   total: number | null;
   customer?: { name?: string; phone?: string; documentNumber?: string };
-  shipping?: { type?: string; carrier?: string; address?: string; district?: string; city?: string; region?: string; trackingCode?: string };
-  metadata?: { delivery?: string; shippingCarrier?: string; logisticType?: string; shippingMode?: string; shippingSubstatus?: string; paymentMethod?: string; storeFulfillment?: StoreFulfillment | null };
+  shipping?: { type?: string; carrier?: string; recipient?: string; phone?: string; shalom?: ShalomLabel; address?: string; district?: string; city?: string; region?: string; trackingCode?: string };
+  metadata?: { delivery?: string; shippingCarrier?: string; logisticType?: string; shippingMode?: string; shippingSubstatus?: string; paymentMethod?: string; storeFulfillment?: StoreFulfillment | null; storeCancellationHoldAt?: string | null };
   promisedShippingAt?: string | null;
   orderedAt?: string | null;
   createdAt?: string | null;
@@ -372,7 +374,16 @@ export function ActionButton({
     );
   }
   if (step.kind === 'store') {
-    return <StoreStepButton order={order} size={size} className={width} disabled={!view.canDispatch} />;
+    return (
+      <div className="flex flex-wrap gap-1">
+        <StoreStepButton order={order} size={size} className={width} disabled={!view.canDispatch} />
+        {canPrintLogisticsLabel(order) && (
+          <Button size={size} variant="ghost" onClick={() => view.printOrders([order])} disabled={view.printing}>
+            <Printer />{labelWasPrinted(order) ? 'Reimprimir' : 'Imprimir'}
+          </Button>
+        )}
+      </div>
+    );
   }
   if (step.kind === 'ready') {
     return (

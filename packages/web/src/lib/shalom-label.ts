@@ -15,6 +15,10 @@ export type ShalomLabel = {
 /** Campos que el vendedor tocó; los que faltan se toman del cliente. */
 export type ShalomLabelDraft = Partial<ShalomLabel>;
 
+export type StoreLabelSelection =
+  | { kind: 'dispatch' }
+  | { kind: 'shalom'; details: ShalomLabel };
+
 export function resolveShalomLabel(
   draft: ShalomLabelDraft,
   customer: { name?: string; phone?: string; dni?: string },

@@ -53,7 +53,7 @@ export function StoreStepButton({
   const queryClient = useQueryClient();
   const { showSnackbar } = useOperatorSnackbar();
   const [shipOpen, setShipOpen] = useState(false);
-  const [carrier, setCarrier] = useState(String(order.shipping?.carrier || '').trim().toLowerCase());
+  const [carrier, setCarrier] = useState('');
   const [trackingNumber, setTrackingNumber] = useState('');
   const [trackingUrl, setTrackingUrl] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
@@ -83,6 +83,7 @@ export function StoreStepButton({
 
   const run = () => {
     if (next.step === 'ship') {
+      setCarrier(String(order.shipping?.carrier || '').trim().toLowerCase());
       setFormError(null);
       mutation.reset();
       setShipOpen(true);

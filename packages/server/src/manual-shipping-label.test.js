@@ -26,7 +26,8 @@ function sampleOrder(overrides = {}) {
 test('la línea de entrega usa el repartidor corto', () => {
   assert.equal(deliveryLine({ shipping: { type: 'envio', carrier: 'nosotros' } }), 'Envío · Express');
   assert.equal(deliveryLine({ shipping: { type: 'recojo' } }), 'Recojo en tienda');
-  assert.equal(shippingAddressLine({ address: 'Av. Brasil 100, Magdalena' }), 'Av. Brasil 100, Magdalena');
+  assert.equal(shippingAddressLine({ address: 'Av. Brasil 100, Magdalena', district: 'Magdalena' }), 'Av. Brasil 100, Magdalena');
+  assert.equal(shippingAddressLine({ address: 'Av. Sol 150', district: 'Wanchaq', region: 'Cusco' }), 'Av. Sol 150, Wanchaq, Cusco');
 });
 
 test('arma una hoja A4 con 4 etiquetas manuales', async () => {

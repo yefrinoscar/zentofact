@@ -14,7 +14,8 @@ const TEAL_SOFT = rgb(0.90, 0.97, 0.96);
 
 const CARRIER_LABELS = {
   marvisuar: 'Marvisuar',
-  shaloom: 'Shaloom',
+  shaloom: 'Shalom',
+  olva: 'Olva',
   dinsides: 'Dinsides',
   nosotros: 'Express',
 };
@@ -32,19 +33,17 @@ export function deliveryLine(order = {}) {
 
 export function shippingAddressLine(shipping = {}) {
   const raw = shipping.address;
-  if (typeof raw === 'string' && raw.trim() && raw.trim() !== '[object Object]') return raw.trim();
-  if (raw && typeof raw === 'object') {
-    const parts = [
-      raw.Address1, raw.address1, raw.address, raw.line1,
-      raw.Address2, raw.address2, raw.line2,
-      raw.district, raw.District, raw.City, raw.city,
-    ].map((value) => String(value || '').trim()).filter(Boolean);
-    if (parts.length) return [...new Set(parts)].join(', ');
-  }
-  const fallback = [shipping.district, shipping.province, shipping.department]
+  const base = typeof raw === 'string' && raw.trim() !== '[object Object]'
+    ? raw.split(',')
+    : raw && typeof raw === 'object'
+      ? [raw.Address1, raw.address1, raw.address, raw.line1, raw.Address2, raw.address2, raw.line2,
+        raw.district, raw.District, raw.City, raw.city]
+      : [];
+  const region = shipping.region || shipping.department;
+  const parts = [...base, shipping.district, shipping.province, region]
     .map((value) => String(value || '').trim())
     .filter(Boolean);
-  return fallback.join(', ');
+  return [...new Map(parts.map((part) => [part.toLocaleLowerCase('es-PE'), part])).values()].join(', ');
 }
 
 function safePdfText(font, value) {
@@ -92,7 +91,7 @@ function orderNumber(order) {
 }
 
 function customerName(order) {
-  return String(order.customer?.name || '').trim() || 'Cliente no informado';
+  return String(order.shipping?.recipient || '').trim() || String(order.customer?.name || '').trim() || 'Cliente no informado';
 }
 
 function itemLines(order) {
@@ -160,7 +159,7 @@ function drawManualLabel(page, fonts, order, bounds) {
     color: INK,
   });
 
-  page.drawText('CLIENTE', {
+  page.drawText(order.channelCode === 'external' ? 'DESTINATARIO' : 'CLIENTE', {
     x: x + 12,
     y: y + height - 96,
     size: 6.2,
@@ -177,7 +176,8 @@ function drawManualLabel(page, fonts, order, bounds) {
     });
   });
 
-  const address = shippingAddressLine(order.shipping);
+  const reference = String(order.shipping?.reference || '').trim();
+  const address = [shippingAddressLine(order.shipping), reference && `Ref. ${reference}`].filter(Boolean).join(' · ');
   if (address) {
     wrapPdfText(regular, address, 8, width - 24, 3).forEach((line, index) => {
       page.drawText(line, {
@@ -190,7 +190,7 @@ function drawManualLabel(page, fonts, order, bounds) {
     });
   }
 
-  const phone = String(order.customer?.phone || '').trim();
+  const phone = String(order.shipping?.phone || '').trim() || String(order.customer?.phone || '').trim();
   if (phone) {
     page.drawText(wrapPdfText(regular, `Tel. ${phone}`, 8, width - 24, 1)[0], {
       x: x + 12,

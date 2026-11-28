@@ -2,6 +2,7 @@
 // las cookies bajo el mismo origen del navegador.
 import { ApiError, apiErrorFromResponse } from './api-error';
 import { clearClientStorageOnLogout, forceReauthAndReload } from './clearClientStorage';
+import type { StoreLabelSelection } from './shalom-label';
 import type { OwnFleetConfig, OwnFleetConfigInput } from './own-fleet-shipping';
 import {
   parseOperatorNotificationsResponse,
@@ -41,6 +42,8 @@ export type {
 const BASE = '';
 const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 let csrfToken = '';
+
+export type LogisticsPrintRequest = { orderIds: number[]; storeLabel?: StoreLabelSelection };
 
 export type LogisticsPrintProgress = {
   current: number;
@@ -297,7 +300,7 @@ function logisticsPrintResult(value: unknown): LogisticsPrintResult {
 }
 
 async function printLogisticsPackStream(
-  data: { orderIds: number[] },
+  data: LogisticsPrintRequest,
   onProgress?: (progress: LogisticsPrintProgress) => void,
   attempt = 0,
 ): Promise<LogisticsPrintResult> {
@@ -524,7 +527,7 @@ const apiHttp = {
     offset?: number;
   } = {}) => req(`/logistics-inbox${qs(filter)}`),
   printLogisticsPack: (
-    data: { orderIds: number[] },
+    data: LogisticsPrintRequest,
     onProgress?: (progress: LogisticsPrintProgress) => void,
   ) => printLogisticsPackStream(data, onProgress),
   markLogisticsOrderReady: (data: { orderId: number; pickupDate?: string; warehouseAddress?: string }) =>
