@@ -107,6 +107,8 @@ function drawManualLabel(page, fonts, order, bounds) {
   const { x, y, width, height } = bounds;
   const headerHeight = 28;
   const number = orderNumber(order);
+  const ownWebLabel = order.channelCode === 'external';
+  const seller = String(order.companyName || order.channelAccountName || '').trim();
   const items = itemLines(order);
   const units = items.reduce((total, item) => total + item.quantity, 0);
 
@@ -120,14 +122,18 @@ function drawManualLabel(page, fonts, order, bounds) {
     x, y: y + height - headerHeight, width, height: headerHeight,
     color: TEAL,
   });
-  page.drawText('ZENTOFACT', {
+  const delivery = ownWebLabel ? 'ETIQUETA PROPIA' : wrapPdfText(bold, deliveryLine(order), 8, width - 118, 1)[0] || 'Entrega';
+  const webBrand = safePdfText(bold, seller.toLocaleUpperCase('es-PE'));
+  const brandWidth = width - 30 - bold.widthOfTextAtSize(delivery, 8);
+  const brand = !ownWebLabel ? 'ZENTOFACT'
+    : webBrand && bold.widthOfTextAtSize(webBrand, 8) <= brandWidth ? webBrand : 'TIENDA WEB';
+  page.drawText(brand, {
     x: x + 10,
     y: y + height - 18,
     size: 8,
     font: bold,
     color: PAPER,
   });
-  const delivery = wrapPdfText(bold, deliveryLine(order), 8, width - 118, 1)[0] || 'Entrega';
   page.drawText(delivery, {
     x: x + width - 10 - bold.widthOfTextAtSize(delivery, 8),
     y: y + height - 18,
@@ -244,8 +250,7 @@ function drawManualLabel(page, fonts, order, bounds) {
     });
   }
 
-  const seller = String(order.companyName || order.channelAccountName || '').trim();
-  if (seller) {
+  if (seller && (!ownWebLabel || brand !== webBrand)) {
     const sellerLine = wrapPdfText(bold, seller, 7, width - 24, 1)[0];
     page.drawText(sellerLine, {
       x: x + width - 12 - bold.widthOfTextAtSize(sellerLine, 7),

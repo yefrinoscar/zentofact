@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Loader2, Printer } from 'lucide-react';
+import { sellerShortName } from '../lib/seller-name';
 import {
   resolveShalomLabel,
   shalomLabelError,
@@ -16,6 +17,7 @@ import { Label } from './ui/label';
 type StoreLabelOrder = {
   id: number;
   externalOrderNumber: string;
+  companyName?: string | null;
   customer?: { name?: string; phone?: string };
   shipping?: { carrier?: string; recipient?: string; phone?: string; shalom?: ShalomLabel };
 };
@@ -49,6 +51,7 @@ export function StoreShippingLabelDialog({
   }));
   const [error, setError] = useState<string | null>(null);
   const formatId = `store-label-${order.id}-format`;
+  const company = order.companyName?.trim() ? sellerShortName(order.companyName) : null;
 
   return (
     <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
@@ -83,7 +86,7 @@ export function StoreShippingLabelDialog({
                 setError(null);
               }}
             >
-              <option value="dispatch">Etiqueta de despacho</option>
+              <option value="dispatch">{company ? `Etiqueta propia de ${company}` : 'Etiqueta propia'}</option>
               <option value="shalom">Etiqueta Shalom</option>
             </select>
           </div>
