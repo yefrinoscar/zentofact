@@ -377,6 +377,7 @@ export async function actOnOrderDocument(
           throw error;
         }
         sourceOrder = await getOrder(order.id, client);
+        if (sourceOrder.metadata?.storeCancellationHoldAt) throw new Error("El pedido está retenido mientras se procesa el reembolso.");
         const currentBilling = orderBillingDefaults(sourceOrder);
         if (input.expectedBilling && !isDeepStrictEqual(input.expectedBilling, currentBilling)) {
           throw new Error("Los datos fiscales del pedido cambiaron. Revisa los datos e inténtalo de nuevo.");

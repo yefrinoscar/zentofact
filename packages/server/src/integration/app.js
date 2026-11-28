@@ -7,6 +7,7 @@ import { buildPolicy } from './settings.js';
 import {
   cancelStoreOrder,
   getStoreOrderResource,
+  holdStoreOrderCancellation,
   parseDocumentKey,
   upsertStoreOrder,
 } from './store-orders.js';
@@ -153,6 +154,11 @@ export function createIntegrationApp(deps = {}) {
     const result = await upsertStoreOrder(account, c.req.param('externalId'), body, db);
     afterChange({ type: 'order.upserted', accountId: account.id, externalId: result.order.externalId });
     return json(result.order, result.created ? 201 : 200);
+  }));
+
+  app.post('/orders/:externalId/cancel-hold', guard('orders:write', async (c, { account }, db) => {
+    await holdStoreOrderCancellation(account, c.req.param('externalId'), db);
+    return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } });
   }));
 
   app.post('/orders/:externalId/cancel', guard('orders:write', async (c, { account }, db) => {

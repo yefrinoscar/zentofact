@@ -188,6 +188,7 @@ export async function enqueueAlwaysEmissions(pool) {
        and a.settings->>'integration' = 'true'
        and a.settings->>'issuanceMode' = 'always'
        and o.payment_status='paid'
+       and not (o.metadata ? 'storeCancellationHoldAt')
        and o.document_status='pending'
        and o.items_status='complete'
        and o.order_status not in ('cancelled', 'failed')
@@ -233,6 +234,7 @@ export async function processEmitCommand(command, deps = {}) {
   if (order.orderStatus === 'cancelled' || ['cancelled', 'returned', 'failed'].includes(order.fulfillmentStatus)) {
     return { status: 'succeeded', response: { skipped: 'pedido cancelado' } };
   }
+  if (order.metadata?.storeCancellationHoldAt) return { status: 'pending', delaySeconds: 5 * 60 };
   const active = order.documents.find((doc) => doc.kind !== 'credit_note' && !['REEMPLAZADO', 'ANULADO'].includes(doc.status));
   if (active) return { status: 'succeeded', response: { documentId: active.id, existing: true } };
   try {

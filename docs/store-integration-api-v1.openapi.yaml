@@ -54,7 +54,7 @@ paths:
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '409':
-          description: '`stale_update` (versión más nueva) o `document_already_issued`'
+          description: '`stale_update`, `document_already_issued` u `order_cancellation_pending`'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
@@ -72,6 +72,21 @@ paths:
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
+  /orders/{externalId}/cancel-hold:
+    parameters:
+      - $ref: '#/components/parameters/ExternalId'
+    post:
+      operationId: holdOrderCancellation
+      summary: Retiene el despacho mientras la tienda procesa el reembolso
+      description: Se puede repetir. Finaliza con /cancel cuando la tienda confirma el reembolso.
+      x-required-scope: orders:write
+      responses:
+        '204':
+          description: Retenido o ya cancelado
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
   /orders/{externalId}/cancel:
     parameters:
       - $ref: '#/components/parameters/ExternalId'
@@ -237,6 +252,8 @@ components:
             - stale_update
             - document_already_issued
             - order_already_shipped
+            - order_cancellation_pending
+            - order_cannot_cancel
             - idempotency_key_reused
             - idempotency_in_progress
             - internal

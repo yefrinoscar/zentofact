@@ -10,6 +10,8 @@ const PROBLEMS = {
   validation_failed: { status: 400, title: 'Datos inválidos', retryable: false },
   stale_update: { status: 409, title: 'Ya existe una versión más reciente', retryable: false },
   document_already_issued: { status: 409, title: 'El pedido ya tiene comprobante', retryable: false },
+  order_cancellation_pending: { status: 409, title: 'Cancelación en curso', retryable: false },
+  order_cannot_cancel: { status: 409, title: 'El pedido no se puede cancelar', retryable: false },
   order_already_shipped: { status: 409, title: 'El pedido ya salió del almacén', retryable: false },
   document_not_accepted: { status: 409, title: 'El comprobante todavía no está aceptado', retryable: true },
   idempotency_key_reused: { status: 422, title: 'Idempotency-Key usada con otro cuerpo', retryable: false },

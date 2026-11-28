@@ -43,6 +43,7 @@ export function planStoreStep(order, input = {}, now = new Date()) {
   if (order.order_status === 'cancelled' || order.fulfillment_status === 'cancelled') {
     throw new Error('El pedido está cancelado.');
   }
+  if (order.metadata?.storeCancellationHoldAt) throw new Error('El pedido está retenido mientras se procesa el reembolso.');
   const current = String(order.fulfillment_status || '');
   if (!(current in STATUS_RANK)) throw new Error('Este pedido ya no se puede avanzar.');
   const pickup = String(order.shipping?.type || order.metadata?.delivery || '').trim().toLowerCase() === 'recojo';

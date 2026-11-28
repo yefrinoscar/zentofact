@@ -23,7 +23,7 @@ Both sides MUST implement exactly this. Copy this file into each repo as `docs/s
 
 ### PUT /orders/{externalId}  (orders:write)
 `externalId` = store's immutable order id (Medusa `order_...`). Create or update. Versioned by `updatedAt`: if `updatedAt` is older than the stored one → 409 `stale_update`. Response 201 (created) / 200 (updated) with the Order resource (see GET).
-Store owns: orderNumber, customer, document request, items, amounts, payment, fulfillment type/address. Zentofact owns fulfillment progress and documents; PUT never changes them. After a document is issued/accepted, changes to items/amounts/document → 409 `document_already_issued` (contact/address changes still allowed).
+Store owns: orderNumber, customer, document request, items, amounts, payment, fulfillment type/address. A hold returns 409 `order_cancellation_pending` on updates. Zentofact owns fulfillment progress and documents; PUT never changes them. After a document is issued/accepted, changes to items/amounts/document → 409 `document_already_issued` (contact/address changes still allowed).
 ```jsonc
 {
   "orderNumber": "L-DHZ2A7",            // human number, persisted once by the store, never recomputed
@@ -46,9 +46,14 @@ Store owns: orderNumber, customer, document request, items, amounts, payment, fu
 ```
 Rules: items with total ≤ 0 → 400. Unknown SKU → accepted, line flagged unmatched (never 4xx). Stock is committed in Zentofact on ingest (negative allowed for the store account).
 
+### POST /orders/{externalId}/cancel-hold (orders:write)
+Place a hold before refunding the customer. Returns 204 when the hold is active or the order is already cancelled. The hold is safe to repeat. It blocks dispatch, order updates and new document issuance. Inventory and credit notes are handled by the final cancellation. A shipped or delivered order returns 409 `order_already_shipped`. A returned or failed order returns 409 `order_cannot_cancel`.
+
+Once the store records the refund and cancels its order, call `/cancel`. If the refund fails, keep the hold and retry from the store's admin. Deploy support for this route in Zentofact before enabling the updated store client.
+
 ### POST /orders/{externalId}/cancel  (orders:write)  — header `Idempotency-Key` required
 Body `{ "reason": "customer_request" | "payment_issue" | "out_of_stock" | "other", "note": "..." }`.
-- 200 → order cancelled in Zentofact, stock released; if a document was accepted and policy creditNoteOnCancel=auto → credit note emitted (async; `document.voided` event follows).
+- 200 → order cancelled in Zentofact, hold removed and stock released; if a document was accepted and policy creditNoteOnCancel=auto → credit note emitted (async; `document.voided` event follows).
 - 409 `order_already_shipped` if fulfillment is shipped/delivered (store must NOT cancel/refund).
 - Same key + same body → replay of the stored response; same key + different body → 422.
 
