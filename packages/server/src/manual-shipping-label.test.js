@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PDFDocument } from 'pdf-lib';
 import { A4_HEIGHT, A4_WIDTH } from './shipping-label-sheet.js';
-import { buildManualLabelSheet, deliveryLine, shalomLabelData, shippingAddressLine } from './manual-shipping-label.js';
+import { buildManualLabelSheet, deliveryLine, limboTrackingUrl, shalomLabelData, shippingAddressLine } from './manual-shipping-label.js';
 
 function sampleOrder(overrides = {}) {
   return {
@@ -43,6 +43,56 @@ test('arma una hoja A4 con 4 etiquetas manuales', async () => {
   const first = pdf.getPage(0);
   assert.equal(first.getWidth(), A4_WIDTH);
   assert.equal(first.getHeight(), A4_HEIGHT);
+});
+
+function limboWebOrder(overrides = {}) {
+  return sampleOrder({
+    channelCode: 'external',
+    externalOrderNumber: 'L-DHZ2A7',
+    shipping: {
+      type: 'envio',
+      recipient: 'Ana Pérez',
+      address: 'Av. Ejemplo 123, Dpto. 402',
+      district: 'Miraflores',
+      region: 'lima-metropolitana',
+      reference: 'Puerta azul',
+      phone: '900000123',
+    },
+    ...overrides,
+  });
+}
+
+test('el QR de Limbo apunta al seguimiento público solo con un código válido', () => {
+  assert.equal(limboTrackingUrl(limboWebOrder()), 'https://limbo.pe/seguimiento?codigo=L-DHZ2A7');
+  assert.equal(limboTrackingUrl(limboWebOrder({ externalOrderNumber: '#l-dhz2a7' })), 'https://limbo.pe/seguimiento?codigo=L-DHZ2A7');
+  assert.equal(limboTrackingUrl(limboWebOrder({ externalOrderNumber: 'QNC260902120000' })), null);
+  assert.equal(limboTrackingUrl(limboWebOrder({ companyName: 'MANTA RAYA' })), null);
+  assert.equal(limboTrackingUrl(sampleOrder({ externalOrderNumber: 'L-DHZ2A7' })), null);
+});
+
+test('la etiqueta web de Limbo entra en la hoja de 4 con datos largos', async () => {
+  const long = 'Asociación de Vivienda Los Portales del Sol Naciente, Mz. Q2 Lote 18, Pasaje Las Orquídeas 1450, Sector 7, Etapa III, Block C, Dpto. 1204';
+  const bytes = await buildManualLabelSheet([
+    limboWebOrder(),
+    limboWebOrder({
+      externalOrderNumber: 'L-K7Q2XM',
+      shipping: {
+        type: 'envio',
+        recipient: 'María de los Ángeles Fernández Quispe de Villanueva y Zevallos de Rivadeneyra',
+        address: `${long}, ${long}`,
+        district: 'Villa María del Triunfo',
+        region: 'lima-metropolitana',
+        reference: long,
+        phone: '900111222 / 900333444',
+        carrier: 'olva',
+      },
+    }),
+    limboWebOrder({ externalOrderNumber: 'L-4MP9TR', shipping: { type: 'envio', address: 'Calle Real 45, Huancayo, Junín', phone: '900' } }),
+    limboWebOrder({ companyName: 'MANTA RAYA', externalOrderNumber: 'MR-1001' }),
+  ]);
+  const pdf = await PDFDocument.load(bytes);
+  assert.equal(pdf.getPageCount(), 1);
+  assert.equal(pdf.getPage(0).getWidth(), A4_WIDTH);
 });
 
 test('exige al menos un pedido manual', async () => {
