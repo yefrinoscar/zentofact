@@ -226,6 +226,9 @@ export async function upsertStoreOrder(account, externalIdInput, body, db) {
   return withTransaction(db, async (client) => {
     await lockStoreOrder(client, account.id, value.externalId);
     const existing = await findOrderRow(client, account.id, value.externalId, { lock: true });
+    if (existing?.metadata?.storeCancellationHoldAt) {
+      throw new ProblemError('order_cancellation_pending', 'El pedido está retenido mientras se procesa el reembolso.');
+    }
     if (existing?.provider_updated_at
       && new Date(value.updatedAt).getTime() < new Date(existing.provider_updated_at).getTime()) {
       throw new ProblemError('stale_update', 'El pedido ya tiene una versión más reciente.');
@@ -267,6 +270,27 @@ async function unmatchedSkus(db, orderId) {
   return rows.map((row) => row.sku);
 }
 
+/** Retiene el despacho mientras la tienda procesa el reembolso. Repetirlo es seguro. */
+export async function holdStoreOrderCancellation(account, externalId, db) {
+  return withTransaction(db, async (client) => {
+    await lockStoreOrder(client, account.id, externalId);
+    const row = await findOrderRow(client, account.id, externalId, { lock: true });
+    if (!row) throw new ProblemError('not_found', 'Pedido no encontrado.');
+    if (['shipped', 'delivered'].includes(row.fulfillment_status)) {
+      throw new ProblemError('order_already_shipped', 'El pedido ya salió del almacén; no lo canceles ni reembolses.');
+    }
+    if (row.order_status === 'failed' || ['returned', 'failed'].includes(row.fulfillment_status)) {
+      throw new ProblemError('order_cannot_cancel', 'No se puede cancelar un pedido devuelto o fallido.');
+    }
+    if (contractFulfillmentStatus(row) === 'cancelled' || row.metadata?.storeCancellationHoldAt) return;
+    await client.query(
+      `update orders set metadata=jsonb_set(metadata, '{storeCancellationHoldAt}', to_jsonb(now())), updated_at=now()
+       where id=$1`,
+      [row.id],
+    );
+  });
+}
+
 /** POST /orders/{externalId}/cancel (la idempotencia la resuelve el llamador). */
 export async function cancelStoreOrder(account, externalIdInput, body = {}, db) {
   const externalId = String(externalIdInput || '').trim();
@@ -291,6 +315,9 @@ export async function cancelStoreOrder(account, externalIdInput, body = {}, db) 
         throw new ProblemError('order_already_shipped', 'El pedido ya salió del almacén; no lo canceles ni reembolses.');
       }
       throw error;
+    }
+    if (row.metadata?.storeCancellationHoldAt) {
+      await client.query("update orders set metadata=metadata - 'storeCancellationHoldAt' where id=$1", [row.id]);
     }
     if (!wasCancelled && settings.creditNoteOnCancel === 'auto') {
       const fresh = await findOrderRow(client, account.id, externalId);
@@ -329,6 +356,7 @@ export async function updateExternalOrderBilling(orderIdInput, input = {}, { act
     if (row.order_status === 'cancelled' || row.fulfillment_status === 'cancelled') {
       throw new Error('No se puede emitir un pedido cancelado.');
     }
+    if (row.metadata?.storeCancellationHoldAt) throw new Error('El pedido está retenido mientras se procesa el reembolso.');
     if (await hasActiveDocument(client, row)) throw new Error('El pedido ya tiene un comprobante.');
     const { errors, value } = validateBillingInput(input, { total: Number(row.total) });
     if (errors.length) {

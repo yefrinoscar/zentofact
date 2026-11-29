@@ -214,6 +214,39 @@ test('imprime solo la etiqueta manual', async () => {
   assert.equal(record.params[1], 'operator@zentofact.local');
 });
 
+test('imprime y registra la etiqueta del pedido web y omite recojos y pedidos retenidos', async () => {
+  const delivery = printRow({ id: 10, channel_code: 'external' });
+  const pickup = printRow({ id: 11, channel_code: 'external', shipping: { type: 'recojo' } });
+  const held = printRow({ id: 12, channel_code: 'external', metadata: { storeCancellationHoldAt: '2026-09-02T00:00:00Z' } });
+  const db = new PrintDb([delivery, pickup, held]);
+  const result = await printLogisticsPack({ orderIds: [10, 11, 12], printedBy: 'operadora' }, { db });
+  assert.equal(result.labelCount, 1);
+  assert.equal(result.orderCount, 1);
+  assert.deepEqual(result.skipped.map((entry) => entry.id), [11, 12]);
+  assert.deepEqual(db.queries.find((entry) => entry.sql.includes('insert into logistics_label_prints')).params, [[10], 'operadora']);
+});
+
+test('valida la agencia Shalom y guarda los datos de la etiqueta del pedido web', async () => {
+  const order = printRow({ channel_code: 'external' });
+  const db = new PrintDb([order]);
+  const originalQuery = db.query.bind(db);
+  db.query = async (sql, params) => {
+    if (sql.includes('update orders o')) {
+      const shipping = { ...order.shipping, ...JSON.parse(params[1]) };
+      await originalQuery(sql, params);
+      return { rows: [{ shipping }] };
+    }
+    return originalQuery(sql, params);
+  };
+  const details = { name: 'Lucía García', dni: '00000123', phone: '900000001', sede: 'Agencia Wanchaq' };
+  await assert.rejects(printLogisticsPack({ orderIds: [10], storeLabel: { kind: 'shalom', details: { ...details, dni: '123' } } }, { db }), /DNI de 8 dígitos/);
+  const result = await printLogisticsPack({ orderIds: [10], storeLabel: { kind: 'shalom', details } }, { db });
+  const saved = db.queries.find((entry) => entry.sql.includes('update orders o'));
+  assert.deepEqual(JSON.parse(saved.params[1]), { carrier: 'shaloom', shalom: details });
+  const pdf = await PDFDocument.load(Buffer.from(result.base64, 'base64'));
+  assert.ok(pdf.getPage(0).getWidth() > pdf.getPage(0).getHeight());
+});
+
 test('informa qué etiqueta está procesando mientras arma el PDF', async () => {
   const progress = [];
   await printLogisticsPack(

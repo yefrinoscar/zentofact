@@ -1,7 +1,7 @@
 import { PDFDocument } from 'pdf-lib';
 import { RipleyApiClient } from '@zentofact/ripley-api';
 import { composeA4ShippingLabelSheet } from './shipping-label-sheet.js';
-import { buildManualLabelSheet } from './manual-shipping-label.js';
+import { buildManualLabelSheet, shalomLabelData } from './manual-shipping-label.js';
 import { createLogId } from './error-log.js';
 import { MARKETPLACE_RAW_IMAGE_SQL, marketplaceItemImageUrl } from './catalog/item-image.js';
 import { enqueueStockJob } from './catalog/stock-jobs.js';
@@ -18,6 +18,13 @@ const CHANNELS = new Set(['falabella', 'ripley', 'mercado_libre', 'manual']);
 // En la bandeja se muestran juntos como "Tienda".
 export const OWN_STORE_CHANNELS = ['manual', 'external'];
 const OWN_STORE_SQL = `ch.code in ('manual', 'external')`;
+const WEB_DELIVERY_LABEL_SQL = `(
+  ch.code = 'external'
+  and coalesce(o.shipping->>'type', o.metadata->>'delivery') = 'envio'
+  and o.order_status <> 'cancelled'
+  and o.fulfillment_status in ('pending', 'preparing', 'ready_to_ship')
+  and nullif(o.metadata->>'storeCancellationHoldAt', '') is null
+)`;
 const SHIPPED_WINDOW_SQL = `(
   (ch.code = 'external' and a.settings->>'integration' = 'true' and o.fulfillment_status = 'shipped')
   or coalesce(o.updated_at, o.ordered_at, o.created_at) >= now() - interval '7 days'
@@ -375,7 +382,8 @@ const LABEL_PRINT_COUNT_SQL = `coalesce(
   0
 )`;
 const PRINTABLE_READY_SQL = `(
-  ${OWN_STORE_SQL}
+  ch.code = 'manual'
+  or ${WEB_DELIVERY_LABEL_SQL}
   or (ch.code = 'falabella' and o.company_id is not null)
   or (
     ch.code = 'mercado_libre'
@@ -551,6 +559,47 @@ export function parsePrintSelection(input = {}) {
   if (!ids.length) throw new Error('Selecciona al menos un pedido para imprimir.');
   if (ids.length > MAX_PRINT) throw new Error(`Puedes imprimir hasta ${MAX_PRINT} pedidos por vez.`);
   return { orderIds: ids };
+}
+
+function webDeliveryLabelError(order) {
+  if (order.shipping?.type !== 'envio' && !(order.shipping?.type == null && order.metadata?.delivery === 'envio')) {
+    return 'Los pedidos de recojo no necesitan etiqueta de envío.';
+  }
+  if (order.orderStatus === 'cancelled' || order.metadata?.storeCancellationHoldAt
+    || !['pending', 'preparing', 'ready_to_ship'].includes(order.fulfillmentStatus)) {
+    return 'Este pedido ya no está disponible para preparar su etiqueta.';
+  }
+  return null;
+}
+
+function parseStoreLabel(value) {
+  if (value?.kind === 'dispatch') return { kind: 'dispatch' };
+  if (value?.kind !== 'shalom' || !value.details) throw new Error('Selecciona el formato de la etiqueta.');
+  const clean = (field) => typeof value.details[field] === 'string' ? value.details[field].trim() : '';
+  const details = { name: clean('name'), dni: clean('dni'), phone: clean('phone'), sede: clean('sede') };
+  if (!details.name || !/^\d{8}$/.test(details.dni) || !details.phone || !details.sede) {
+    throw new Error('Completa nombre, DNI de 8 dígitos, celular y sede para la etiqueta Shalom.');
+  }
+  if (details.name.length > 200 || details.phone.length > 50 || details.sede.length > 180) {
+    throw new Error('Revisa la longitud del nombre, celular y sede de Shalom.');
+  }
+  return { kind: 'shalom', details };
+}
+
+async function saveStoreLabel(db, orderId, selection) {
+  const result = await db.query(
+    `update orders o
+     set shipping = case when $2::jsonb is not null then o.shipping || $2::jsonb
+       when o.shipping->>'carrier' = 'shaloom' then o.shipping - 'carrier' - 'shalom'
+       else o.shipping - 'shalom' end,
+       updated_at=now()
+     from order_channel_accounts a join order_channels ch on ch.id=a.channel_id
+     where o.id=$1 and a.id=o.channel_account_id and ${WEB_DELIVERY_LABEL_SQL}
+     returning o.shipping`,
+    [orderId, selection.kind === 'shalom' ? JSON.stringify({ carrier: 'shaloom', shalom: selection.details }) : null],
+  );
+  if (!result.rows.length) throw new Error('El pedido ya no está disponible para preparar su etiqueta.');
+  return result.rows[0].shipping;
 }
 
 async function loadPrintOrders(orderIds, db) {
@@ -766,6 +815,18 @@ export async function printLogisticsPack(input = {}, dependencies = {}) {
   const core = dependencies.db ? null : await loadCore();
   const db = dependencies.db || core.pool;
   const orders = await loadPrintOrders(selection.orderIds, db);
+  if (input.storeLabel != null) {
+    const order = orders[0];
+    if (orders.length !== 1 || order.channelCode !== 'external') {
+      throw new Error('Selecciona un solo pedido de la tienda web para configurar su etiqueta.');
+    }
+    const reason = webDeliveryLabelError(order);
+    if (reason) throw new Error(reason);
+    const selection = parseStoreLabel(input.storeLabel);
+    if (selection.kind === 'shalom' || order.shipping?.carrier === 'shaloom') {
+      order.shipping = await saveStoreLabel(db, order.id, selection);
+    }
+  }
   if (orders.some((order) => order.channelCode === 'ripley')) {
     throw new Error('La impresión de pedidos Ripley está deshabilitada.');
   }
@@ -872,11 +933,23 @@ export async function printLogisticsPack(input = {}, dependencies = {}) {
     }
   }
 
-  const manual = orders.filter((order) => isOwnStoreChannel(order.channelCode));
-  if (manual.length) {
-    for (const order of manual) await reportProgress(order);
-    pdfParts.push(await buildManualLabelSheet(manual));
-    labelCount += manual.length;
+  const ownOrders = [];
+  for (const order of orders.filter((entry) => isOwnStoreChannel(entry.channelCode))) {
+    await reportProgress(order);
+    const reason = order.channelCode === 'external' ? webDeliveryLabelError(order) : null;
+    if (reason) {
+      skipped.push({ id: order.id, reason });
+      continue;
+    }
+    if (order.channelCode === 'external' && order.shipping?.carrier === 'shaloom' && !shalomLabelData(order)) {
+      skipped.push({ id: order.id, reason: 'Completa los datos de la sede Shalom antes de imprimir.' });
+      continue;
+    }
+    ownOrders.push(order);
+  }
+  if (ownOrders.length) {
+    pdfParts.push(await buildManualLabelSheet(ownOrders));
+    labelCount += ownOrders.length;
   }
 
   const unknown = orders.filter((order) => !CHANNELS.has(order.channelCode) && !isOwnStoreChannel(order.channelCode));
@@ -896,7 +969,7 @@ export async function printLogisticsPack(input = {}, dependencies = {}) {
 
   const printable = orders.filter((order) => {
     const skip = skipped.find((entry) => entry.id === order.id);
-    if (!skip) return CHANNELS.has(order.channelCode);
+    if (!skip) return CHANNELS.has(order.channelCode) || isOwnStoreChannel(order.channelCode);
     return skip.printed === true;
   });
   if (!pdfParts.length) {

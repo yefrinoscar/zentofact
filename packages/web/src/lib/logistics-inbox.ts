@@ -19,6 +19,7 @@ export const DEFAULT_BANDEJA_URGENCY: LogisticsUrgency | null = null;
 export type LogisticsOrderLike = {
   channelCode?: string | null;
   fulfillmentStatus?: string | null;
+  orderStatus?: string | null;
   companyId?: number | null;
   externalOrderId?: string | null;
   promisedShippingAt?: string | null;
@@ -31,6 +32,7 @@ export type LogisticsOrderLike = {
     shippingMode?: string | null;
     shippingSubstatus?: string | null;
     storeFulfillment?: StoreFulfillment | null;
+    storeCancellationHoldAt?: string | null;
   } | null;
   labelPrint?: { printCount?: number | null; lastPrintedAt?: string | null } | null;
 };
@@ -219,6 +221,12 @@ export function canPrintLogisticsLabel(order: LogisticsOrderLike) {
   const channel = String(order.channelCode || '');
   const status = String(order.fulfillmentStatus || '');
   if (!logisticsPrintableStatus(order)) return false;
+  if (isStoreApiOrder(order)) {
+    return (order.shipping?.type ?? order.metadata?.delivery) === 'envio'
+      && order.orderStatus !== 'cancelled'
+      && !order.metadata?.storeCancellationHoldAt
+      && ['pending', 'preparing', 'ready_to_ship'].includes(status);
+  }
   if (isOwnStoreChannel(channel)) return true;
   if (channel === 'falabella') return status === 'ready_to_ship' && order.companyId != null;
   if (channel === 'mercado_libre') {

@@ -310,8 +310,24 @@ test('PostgreSQL real: API v1 de tienda (PUT, cancel, eventos, webhooks, Bandeja
          values ($1, $2, $3, 'B001', '2', 'B001-2', '2026-11-28', '[]', 'ENVIANDO', '144.8', 'L-SECOND')`,
         [company.id, refs.branch_id, refs.client_id],
       );
+      const before = (await db.query('select quantity_on_hand, quantity_reserved from product_inventory where product_id=$1', [product.id])).rows[0];
+      const hold = () => call('POST', '/orders/order_02/cancel-hold');
+      assert.equal((await hold()).status, 204);
+      assert.equal((await hold()).status, 204);
+      const held = (await db.query('select metadata, fulfillment_status from orders where id=$1', [order.id])).rows[0];
+      assert.ok(held.metadata.storeCancellationHoldAt);
+      assert.equal(held.fulfillment_status, 'pending');
+      assert.deepEqual((await db.query('select quantity_on_hand, quantity_reserved from product_inventory where product_id=$1', [product.id])).rows[0], before);
+      assert.equal((await db.query('select 1 from order_commands where order_id=$1', [order.id])).rowCount, 0);
+      await assert.rejects(markStoreOrderStep({ orderId: order.id, step: 'ready' }, { db }), /retenido/);
+      const upsertWhileHeld = await call('PUT', '/orders/order_02', sampleOrder({ orderNumber: 'L-SECOND' }));
+      assert.equal(upsertWhileHeld.status, 409);
+      assert.equal((await upsertWhileHeld.json()).code, 'order_cancellation_pending');
       const cancel = await call('POST', '/orders/order_02/cancel', { reason: 'payment_issue' }, { headers: { 'idempotency-key': 'cancel-2' } });
       assert.equal(cancel.status, 200);
+      const completed = (await db.query('select metadata, fulfillment_status from orders where id=$1', [order.id])).rows[0];
+      assert.equal(completed.fulfillment_status, 'cancelled');
+      assert.equal(completed.metadata.storeCancellationHoldAt, undefined);
       const command = (await db.query(`select * from order_commands where order_id=$1`, [order.id])).rows[0];
       const outcome = await processCreditNoteCommand(command, { db, core: {} });
       assert.equal(outcome.status, 'pending');
