@@ -123,20 +123,34 @@ export async function provisionIntegration(db, options, { env = process.env } = 
     await client.query(
       `insert into integration_keys (key_id, channel_account_id, env, secret_hash, scopes, label)
        values ($1, $2, $3, $4, $5, $6)`,
-      [key.keyId, accountId, keyEnv, key.secretHash, options.scopes, 'provision-cli'],
+      [key.keyId, accountId, keyEnv, key.secretHash, options.scopes || [...SCOPES], options.label || 'provision-cli'],
     );
     let webhookSecret = null;
     if (options.webhookUrl) {
       webhookSecret = generateWebhookSecret();
-      await client.query(
+      const replaced = (await client.query(
         `update integration_endpoints set active=false, disabled_reason='reemplazado', disabled_at=now(), updated_at=now()
-         where channel_account_id=$1 and active`,
+         where channel_account_id=$1 and active returning id`,
         [accountId],
-      );
-      await client.query(
-        `insert into integration_endpoints (channel_account_id, url, secret_encrypted) values ($1, $2, $3)`,
+      )).rows.map((row) => Number(row.id));
+      const endpointId = Number((await client.query(
+        `insert into integration_endpoints (channel_account_id, url, secret_encrypted) values ($1, $2, $3) returning id`,
         [accountId, options.webhookUrl, encryptSecret(webhookSecret, env)],
-      );
+      )).rows[0].id);
+      if (replaced.length) {
+        // Lo encolado para el endpoint reemplazado se entrega al nuevo (con el
+        // secreto nuevo). Una fila por evento: UNIQUE(event_id, endpoint_id).
+        await client.query(
+          `update integration_deliveries d set endpoint_id=$1, locked_until=null, updated_at=now()
+           where d.id in (
+             select distinct on (p.event_id) p.id from integration_deliveries p
+             where p.endpoint_id = any($2::bigint[]) and p.status='pending'
+               and not exists (select 1 from integration_deliveries x where x.event_id=p.event_id and x.endpoint_id=$1)
+             order by p.event_id, p.id
+           )`,
+          [endpointId, replaced],
+        );
+      }
     }
     if (owns) await client.query('commit');
     return { accountId, apiKey: key.token, keyId: key.keyId, env: keyEnv, webhookUrl: options.webhookUrl || null, webhookSecret };

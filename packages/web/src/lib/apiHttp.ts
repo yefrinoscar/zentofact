@@ -811,6 +811,17 @@ const apiHttp = {
   getMercadoLibreStatus: (companyId?: number) => req(`/integrations/mercado-libre/status${qs({ companyId })}`),
   mercadoLibreConnectUrl: (companyId: number) => `/integrations/mercado-libre/${companyId}/connect`,
   disconnectMercadoLibre: (companyId: number) => req(`/companies/${companyId}/mercado-libre/disconnect`, { method: 'POST' }),
+  // Tienda web (API de integración v1)
+  listStoreIntegrations: (companyId: number) => req(`/companies/${companyId}/store-integration`),
+  connectStoreIntegration: (companyId: number, data: { webhookUrl: string; issuanceMode?: 'on_request' | 'always'; displayName?: string }) =>
+    req(`/companies/${companyId}/store-integration`, { method: 'POST', body: JSON.stringify(data) }),
+  updateStoreIntegration: (companyId: number, accountId: number, data: {
+    webhookUrl?: string; issuanceMode?: 'on_request' | 'always'; creditNoteOnCancel?: 'auto' | 'manual'; active?: boolean; displayName?: string;
+  }) => req(`/companies/${companyId}/store-integration/${accountId}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  rotateStoreIntegration: (companyId: number, accountId: number) =>
+    req(`/companies/${companyId}/store-integration/${accountId}/rotate`, { method: 'POST' }),
+  testStoreIntegration: (companyId: number, accountId: number) =>
+    req(`/companies/${companyId}/store-integration/${accountId}/test`, { method: 'POST' }),
   testSunatConnection: (id: number, environment: 'beta' | 'produccion') => req(`/companies/${id}/test-sunat`, { method: 'POST', body: JSON.stringify({ environment }) }),
   // Empresa activa: estado del cliente (localStorage en web)
   getActiveCompanyId: async () => { const v = localStorage.getItem('activeCompanyId'); return v ? Number(v) : null; },

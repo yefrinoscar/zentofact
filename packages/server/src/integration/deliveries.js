@@ -6,6 +6,7 @@ import { decryptSecret, signWebhook } from './crypto.js';
 export const RETRY_SCHEDULE_SECONDS = [5, 300, 1800, 7200, 18000, 36000, 50400, 72000, 86400];
 const LEASE_SECONDS = 60;
 const REQUEST_TIMEOUT_MS = 10_000;
+const DISABLED_ACCOUNT_POSTPONE_SECONDS = 300;
 
 let corePromise;
 function loadCore() {
@@ -73,6 +74,16 @@ export async function deliverOne(pool, delivery, { fetchImpl = fetch, now = Date
       [delivery.id, endpoint ? 'endpoint desactivado' : 'endpoint inexistente'],
     );
     return { status: 'disabled' };
+  }
+  const enabled = (await pool.query('select integration_account_enabled($1) as enabled', [endpoint.channel_account_id])).rows[0]?.enabled;
+  if (!enabled) {
+    // Tienda apagada: no se envía; se pospone sin gastar intentos y se retoma al reactivarla.
+    await pool.query(
+      `update integration_deliveries set next_attempt_at=now() + ($2::int * interval '1 second'), locked_until=null,
+         last_error='integración desactivada', updated_at=now() where id=$1`,
+      [delivery.id, DISABLED_ACCOUNT_POSTPONE_SECONDS],
+    );
+    return { status: 'postponed', error: 'integración desactivada', retryInSeconds: DISABLED_ACCOUNT_POSTPONE_SECONDS };
   }
   const body = webhookBody(event);
   const attempts = Number(delivery.attempts) + 1;

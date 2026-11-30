@@ -93,11 +93,32 @@ Body `{ "reason": "customer_request" | "payment_issue" | "out_of_stock" | "other
 | document.rejected | SUNAT rejected (operator must act) | documentId, kind, number, reason |
 | document.voided | credit note accepted for a document | documentId, creditNoteId, number |
 | inventory.updated | available changed for a SKU | sku, available |
+| integration.ping | "Probar webhook" in Zentofact's admin | accountId (no externalId). Receivers respond 2xx and may ignore it. |
 
 Send each boleta or factura once SUNAT accepts it (`document.accepted`). The PDF endpoint returns `409 document_not_accepted` until the document is accepted. A credit note only voids the original document when SUNAT accepts a cancellation note (reason `01`).
 
-## Key/endpoint provisioning (Zentofact)
-CLI `npm run integration:provision -- --account <channelAccountId> --webhook-url <url>` creates the key (printed once) and the endpoint secret (printed once). Store sets env `ZENTOFACT_API_URL`, `ZENTOFACT_API_KEY`, `ZENTOFACT_WEBHOOK_SECRET`.
+## Connecting a store (Zentofact admin)
+In Zentofact open **Empresas → company → Canales → Tienda web**. Enter the store's webhook URL and the issuance mode, then press "Conectar tienda". Zentofact creates the `external` channel account, an API key with all scopes and the webhook endpoint. Any company can connect its own store this way; the store only needs to implement this contract.
+
+Zentofact shows a **connection code** once:
+
+```
+zfconn_v1_<base64url, no padding, of UTF-8 JSON>
+{ "v": 1,
+  "apiUrl": "https://api.example.com",       // base URL, no trailing slash, no /api/v1
+  "apiKey": "zf_live_<keyId>_<secret>",
+  "webhookSecret": "whsec_<base64>",
+  "account": { "id": 12, "name": "Tienda web · LIMBO" } }
+```
+
+`apiUrl` is `INTEGRATION_PUBLIC_API_URL` when set, else `https://${RAILWAY_PUBLIC_DOMAIN}` of the API service, else the request origin. In production, set `INTEGRATION_PUBLIC_API_URL` explicitly on the API service (for example `https://api.example.com`), so the code never carries an internal host or a proxy origin. The store pastes the code in its admin, checks it with `GET /policy` and stores it encrypted. Whitespace inside the code is ignored.
+
+Webhook URL rules: on a `live` server (production), the URL must use `https` and point to a public host. Zentofact rejects `localhost`, `*.localhost`, `*.local`, `*.internal` (including `*.railway.internal`), and IP literals in loopback, private, CGNAT, link-local, unique-local or IPv4-mapped ranges (IPv4 and IPv6). On a `test` server, `http://localhost`, `http://127.0.0.1`, `http://[::1]` and private hosts are also accepted for local testing. Zentofact checks the hostname as written and does not resolve DNS.
+
+From the same screen the operator can change the webhook URL (the secret stays), the issuance mode and the credit note policy. The operator can also switch the integration off, send `integration.ping`, or generate a new code. While the integration is off, the API answers 401, `integration.ping` is refused and queued webhooks are held without using retry attempts; they resume when the integration is switched back on. If a `410` disabled the webhook, "Reactivar webhook" re-enables it with the same URL. Generating a new code revokes the previous keys and replaces the webhook secret. Webhooks still queued for the old endpoint move to the new one and are signed with the new secret.
+
+### CLI (alternative)
+`npm run integration:provision -- --account <channelAccountId> --webhook-url <url>` creates the key and the endpoint secret, each printed once. A store can also take them as env `ZENTOFACT_API_URL`, `ZENTOFACT_API_KEY` and `ZENTOFACT_WEBHOOK_SECRET`.
 
 Change the issuance mode on an existing account while keeping its API key and webhook secret:
 

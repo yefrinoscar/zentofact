@@ -12,6 +12,7 @@ import {
   useReactTable,
 } from '@tanstack/react-table';
 import api from '../lib/api';
+import StoreIntegrationSection from '@/components/StoreIntegrationSection';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -942,7 +943,7 @@ export default function Companies() {
                       </div>
                     </section>
 
-                    <section className="pt-7">
+                    <section className="py-7">
                       <h3 className="font-medium">Ripley</h3>
                       <p className="mb-4 text-sm text-muted-foreground">Acceso de Mirakl y logística Seller Center.</p>
                       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -958,6 +959,12 @@ export default function Companies() {
                       </div>
                       {channelSyncErrors.ripley && <p className="mt-3 text-xs text-destructive">{channelSyncErrors.ripley}</p>}
                     </section>
+
+                    {editing?.id ? (
+                      <section className="pt-7">
+                        <StoreIntegrationSection key={editing.id} companyId={editing.id} />
+                      </section>
+                    ) : null}
                   </div>
                 )}
 
