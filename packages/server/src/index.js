@@ -1555,13 +1555,13 @@ app.get('/companies/:id/store-integration', requirePermission('companies'), asyn
 app.post('/companies/:id/store-integration', requirePermission('companies'), async (c) => {
   try {
     const body = await c.req.json().catch(() => ({}));
-    return ok(c, await storeIntegrationAdmin.connectStoreIntegration(core.pool, c.req.param('id'), body, { origin: requestOrigin(c) }), 201);
+    return ok(c, await storeIntegrationAdmin.connectStoreIntegration(core.pool, c.req.param('id'), body, { env: process.env, origin: requestOrigin(c) }), 201);
   } catch (e) { return fail(c, e, storeIntegrationStatus(e)); }
 });
 app.patch('/companies/:id/store-integration/:accountId', requirePermission('companies'), async (c) => {
   try {
     const body = await c.req.json().catch(() => ({}));
-    return ok(c, await storeIntegrationAdmin.updateStoreIntegration(core.pool, c.req.param('id'), c.req.param('accountId'), body));
+    return ok(c, await storeIntegrationAdmin.updateStoreIntegration(core.pool, c.req.param('id'), c.req.param('accountId'), body, { env: process.env }));
   } catch (e) { return fail(c, e, storeIntegrationStatus(e)); }
 });
 app.post('/companies/:id/store-integration/:accountId/rotate', requirePermission('companies'), async (c) => {

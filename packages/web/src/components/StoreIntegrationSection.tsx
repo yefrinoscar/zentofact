@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Copy, Loader2 } from 'lucide-react';
 import api from '@/lib/api';
 import { cn } from '@/lib/utils';
+import { pingMessage, type PingDelivery } from '@/lib/storeIntegrationPresentation';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -57,11 +58,19 @@ function StatusBadge({ ok, label }: { ok: boolean; label: string }) {
 }
 
 function ConnectionCode({ code, onDone }: { code: string; onDone: () => void }) {
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'manual'>('idle');
+  const inputRef = useRef<HTMLInputElement>(null);
   const copy = async () => {
-    await navigator.clipboard.writeText(code);
-    setCopied(true);
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopyState('copied');
+    } catch {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+      setCopyState('manual');
+    }
   };
+  const copied = copyState === 'copied';
   return (
     <div className="mt-4 border-l-2 border-amber-400 pl-4">
       <p className="text-sm font-medium">Código de conexión</p>
@@ -69,12 +78,13 @@ function ConnectionCode({ code, onDone }: { code: string; onDone: () => void }) 
         Pégalo en el admin de la tienda (Ajustes → Zentofact). Contiene la llave y el secreto: no se vuelve a mostrar.
       </p>
       <div className="mt-2 flex gap-2">
-        <Input readOnly value={code} className="font-mono text-xs" onFocus={(event) => event.currentTarget.select()} aria-label="Código de conexión" />
+        <Input ref={inputRef} readOnly value={code} className="font-mono text-xs" onFocus={(event) => event.currentTarget.select()} aria-label="Código de conexión" />
         <Button type="button" variant="outline" onClick={() => void copy()}>
           {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
           {copied ? 'Copiado' : 'Copiar'}
         </Button>
       </div>
+      {copyState === 'manual' && <p className="mt-1 text-xs text-destructive">No se pudo copiar. Copia manualmente el texto seleccionado.</p>}
       <Button type="button" variant="ghost" size="sm" className="mt-2 px-0 text-xs" onClick={onDone}>Ya lo guardé</Button>
     </div>
   );
@@ -135,11 +145,9 @@ function ConnectedStore({ companyId, account, onRotated }: { companyId: number; 
     },
   });
   const ping = useMutation({
-    mutationFn: () => api.testStoreIntegration(companyId, account.id) as Promise<{ delivery: { status: string; statusCode?: number | null; error?: string | null } | null }>,
+    mutationFn: () => api.testStoreIntegration(companyId, account.id) as Promise<{ delivery: PingDelivery | null }>,
     onSuccess: ({ delivery }) => {
-      if (!delivery) setPingResult('Evento en cola.');
-      else if (delivery.status === 'delivered') setPingResult(`La tienda respondió ${delivery.statusCode}.`);
-      else setPingResult(`La tienda no lo aceptó: ${delivery.error || `HTTP ${delivery.statusCode}`}. Se reintentará.`);
+      setPingResult(pingMessage(delivery));
       void refresh();
     },
   });
@@ -170,9 +178,11 @@ function ConnectedStore({ companyId, account, onRotated }: { companyId: number; 
             <span className="mb-1.5 block text-xs font-medium text-muted-foreground">URL del webhook</span>
             <Input value={urlDraft} onChange={(event) => setWebhookUrl(event.target.value)} inputMode="url" />
           </label>
-          {webhookUrl !== null && webhookUrl.trim() !== account.endpoint?.url && (
+          {webhookUrl !== null && webhookUrl.trim() !== account.endpoint?.url ? (
             <Button type="button" variant="outline" disabled={busy || !webhookUrl.trim()} onClick={() => update.mutate({ webhookUrl: webhookUrl.trim() })}>Guardar URL</Button>
-          )}
+          ) : account.endpoint && !account.endpoint.active ? (
+            <Button type="button" variant="outline" disabled={busy} onClick={() => update.mutate({ webhookUrl: account.endpoint!.url })}>Reactivar webhook</Button>
+          ) : null}
         </div>
         <div className="grid grid-cols-1 gap-4 py-3 md:grid-cols-2">
           <label className="text-sm">
@@ -207,11 +217,11 @@ function ConnectedStore({ companyId, account, onRotated }: { companyId: number; 
               : 'Aún no se envió ningún webhook.'}
             {account.endpoint && account.endpoint.failingDeliveries > 1 && ` · ${account.endpoint.failingDeliveries} entregas con error`}
           </p>
-          {account.endpoint && !account.endpoint.active && <p className="text-destructive">Webhook desactivado{account.endpoint.disabledReason ? `: ${account.endpoint.disabledReason}` : ''}. Guarda la URL para reactivarlo.</p>}
+          {account.endpoint && !account.endpoint.active && <p className="text-destructive">Webhook desactivado{account.endpoint.disabledReason ? `: ${account.endpoint.disabledReason}` : ''}. Reactívalo o guarda una URL nueva.</p>}
         </div>
       </div>
       <div className="mt-4 flex flex-wrap items-center gap-2">
-        <Button type="button" variant="outline" disabled={busy || !account.endpoint?.active} onClick={() => { setPingResult(null); ping.mutate(); }}>
+        <Button type="button" variant="outline" disabled={busy || !account.active || !account.endpoint?.active} title={!account.active ? 'Activa la integración para probar el webhook' : undefined} onClick={() => { setPingResult(null); ping.mutate(); }}>
           {ping.isPending && <Loader2 className="size-4 animate-spin" />}
           Probar webhook
         </Button>

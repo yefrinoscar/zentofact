@@ -30,6 +30,7 @@ test('PostgreSQL real: conectar, rotar, editar, desactivar y probar la tienda we
     const adminApi = await import('./admin.js');
     const { createIntegrationApp } = await import('./app.js');
     const { verifyWebhookSignature, decryptSecret } = await import('./crypto.js');
+    const { processDeliveries } = await import('./deliveries.js');
     const app = createIntegrationApp();
     const policy = (token) => app.request('/policy', { headers: { authorization: `Bearer ${token}` } });
 
@@ -49,6 +50,10 @@ test('PostgreSQL real: conectar, rotar, editar, desactivar y probar la tienda we
 
     await t.test('conectar valida la URL y entrega un código que autentica', async () => {
       await assert.rejects(adminApi.connectStoreIntegration(db, company.id, { webhookUrl: 'http://tienda.pe/hooks' }), /https/);
+      await assert.rejects(
+        adminApi.connectStoreIntegration(db, company.id, { webhookUrl: 'https://10.0.0.5/hooks' }, { env: { RAILWAY_ENVIRONMENT_NAME: 'production' } }),
+        /dominio público/,
+      );
       first = await adminApi.connectStoreIntegration(db, company.id, {
         webhookUrl: 'https://tienda.pe/hooks/zentofact',
         issuanceMode: 'on_request',
@@ -158,6 +163,92 @@ test('PostgreSQL real: conectar, rotar, editar, desactivar y probar la tienda we
       assert.equal(failing.delivery.statusCode, 404);
       assert.equal(failing.account.endpoint.failingDeliveries, 1);
       assert.ok(decryptSecret);
+    });
+
+    await t.test('rotar conserva la entrega encolada y la envía al endpoint nuevo con el secreto nuevo', async () => {
+      const queued = (await db.query(
+        `select d.id, d.event_id, d.endpoint_id, d.attempts from integration_deliveries d
+         join integration_endpoints e on e.id=d.endpoint_id
+         where e.channel_account_id=$1 and d.status='pending' and d.attempts > 0`,
+        [first.accountId],
+      )).rows;
+      assert.equal(queued.length, 1);
+      const rotated = await adminApi.rotateStoreIntegration(db, company.id, first.accountId);
+      first = rotated;
+      const newSecret = adminApi.decodeConnectionCode(rotated.connectionCode).webhookSecret;
+      const moved = (await db.query(
+        `select d.*, e.active as endpoint_active from integration_deliveries d
+         join integration_endpoints e on e.id=d.endpoint_id where d.id=$1`,
+        [queued[0].id],
+      )).rows[0];
+      assert.notEqual(Number(moved.endpoint_id), Number(queued[0].endpoint_id));
+      assert.equal(moved.endpoint_active, true);
+      assert.equal(moved.status, 'pending');
+      assert.equal(moved.locked_until, null);
+      assert.equal(Number(moved.attempts), Number(queued[0].attempts));
+
+      await db.query(`update integration_deliveries set next_attempt_at=now() where id=$1`, [moved.id]);
+      const calls = [];
+      const results = await processDeliveries({
+        db,
+        fetchImpl: async (target, init) => {
+          calls.push({ target, init });
+          return new Response('{}', { status: 200 });
+        },
+      });
+      assert.deepEqual(results.map((result) => result.status), ['delivered']);
+      assert.equal(calls.length, 1);
+      assert.ok(verifyWebhookSignature(newSecret, {
+        id: calls[0].init.headers['webhook-id'],
+        timestamp: calls[0].init.headers['webhook-timestamp'],
+        body: calls[0].init.body,
+        header: calls[0].init.headers['webhook-signature'],
+      }));
+      assert.equal((await db.query(`select status from integration_deliveries where id=$1`, [moved.id])).rows[0].status, 'delivered');
+    });
+
+    await t.test('apagada: el ping se rechaza y lo encolado se pospone sin gastar intentos', async () => {
+      await adminApi.updateStoreIntegration(db, company.id, first.accountId, { active: false });
+      await assert.rejects(adminApi.pingStoreIntegration(db, company.id, first.accountId), /desactivada/);
+      // Un evento encolado antes de apagarla.
+      const endpoint = (await db.query(
+        `select id from integration_endpoints where channel_account_id=$1 and active`, [first.accountId],
+      )).rows[0];
+      const event = (await db.query(
+        `insert into integration_events (channel_account_id, type, payload) values ($1, 'inventory.updated', '{"sku":"X","available":1}') returning id`,
+        [first.accountId],
+      )).rows[0];
+      const delivery = (await db.query(
+        `insert into integration_deliveries (event_id, endpoint_id) values ($1, $2) returning id`, [event.id, endpoint.id],
+      )).rows[0];
+      let sent = 0;
+      const fetchImpl = async () => { sent += 1; return new Response('{}', { status: 200 }); };
+      const results = await processDeliveries({ db, fetchImpl });
+      assert.deepEqual(results.map((result) => result.status), ['postponed']);
+      assert.equal(sent, 0);
+      let row = (await db.query(
+        `select status, attempts, locked_until, last_error, next_attempt_at > now() + interval '4 minutes' as later
+         from integration_deliveries where id=$1`,
+        [delivery.id],
+      )).rows[0];
+      assert.deepEqual(row, { status: 'pending', attempts: 0, locked_until: null, last_error: 'integración desactivada', later: true });
+
+      await adminApi.updateStoreIntegration(db, company.id, first.accountId, { active: true });
+      assert.deepEqual((await processDeliveries({ db, fetchImpl })).map((result) => result.status), ['delivered']);
+      assert.equal(sent, 1);
+      row = (await db.query(`select status, attempts from integration_deliveries where id=$1`, [delivery.id])).rows[0];
+      assert.deepEqual(row, { status: 'delivered', attempts: 1 });
+    });
+
+    await t.test('reactivar un webhook desactivado con la misma URL', async () => {
+      const endpoint = (await db.query(
+        `select id, url from integration_endpoints where channel_account_id=$1 and active`, [first.accountId],
+      )).rows[0];
+      await db.query(`update integration_endpoints set active=false, disabled_reason='410 Gone' where id=$1`, [endpoint.id]);
+      await assert.rejects(adminApi.pingStoreIntegration(db, company.id, first.accountId), /webhook activo/);
+      const { account } = await adminApi.updateStoreIntegration(db, company.id, first.accountId, { webhookUrl: endpoint.url });
+      assert.equal(account.endpoint.active, true);
+      assert.equal(account.endpoint.disabledReason, null);
     });
 
     await t.test('reconectar reutiliza la cuenta y deja una sola llave activa', async () => {

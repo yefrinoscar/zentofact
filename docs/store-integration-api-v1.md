@@ -111,9 +111,11 @@ zfconn_v1_<base64url, no padding, of UTF-8 JSON>
   "account": { "id": 12, "name": "Tienda web · LIMBO" } }
 ```
 
-`apiUrl` is `INTEGRATION_PUBLIC_API_URL` when set, else `https://${RAILWAY_PUBLIC_DOMAIN}` of the API service, else the request origin. The store pastes the code in its admin, checks it with `GET /policy` and stores it encrypted. Whitespace inside the code is ignored.
+`apiUrl` is `INTEGRATION_PUBLIC_API_URL` when set, else `https://${RAILWAY_PUBLIC_DOMAIN}` of the API service, else the request origin. In production, set `INTEGRATION_PUBLIC_API_URL` explicitly on the API service (for example `https://api.example.com`), so the code never carries an internal host or a proxy origin. The store pastes the code in its admin, checks it with `GET /policy` and stores it encrypted. Whitespace inside the code is ignored.
 
-From the same screen the operator can change the webhook URL (the secret stays), the issuance mode and the credit note policy. The operator can also switch the integration off (the API then answers 401), send `integration.ping`, or generate a new code. Generating a new code revokes the previous keys and replaces the webhook secret.
+Webhook URL rules: on a `live` server (production), the URL must use `https` and point to a public host. Zentofact rejects `localhost`, `*.localhost`, `*.local`, `*.internal` (including `*.railway.internal`), and IP literals in loopback, private, CGNAT, link-local, unique-local or IPv4-mapped ranges (IPv4 and IPv6). On a `test` server, `http://localhost`, `http://127.0.0.1`, `http://[::1]` and private hosts are also accepted for local testing. Zentofact checks the hostname as written and does not resolve DNS.
+
+From the same screen the operator can change the webhook URL (the secret stays), the issuance mode and the credit note policy. The operator can also switch the integration off, send `integration.ping`, or generate a new code. While the integration is off, the API answers 401, `integration.ping` is refused and queued webhooks are held without using retry attempts; they resume when the integration is switched back on. If a `410` disabled the webhook, "Reactivar webhook" re-enables it with the same URL. Generating a new code revokes the previous keys and replaces the webhook secret. Webhooks still queued for the old endpoint move to the new one and are signed with the new secret.
 
 ### CLI (alternative)
 `npm run integration:provision -- --account <channelAccountId> --webhook-url <url>` creates the key and the endpoint secret, each printed once. A store can also take them as env `ZENTOFACT_API_URL`, `ZENTOFACT_API_KEY` and `ZENTOFACT_WEBHOOK_SECRET`.

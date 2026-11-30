@@ -962,7 +962,7 @@ export default function Companies() {
 
                     {editing?.id ? (
                       <section className="pt-7">
-                        <StoreIntegrationSection companyId={editing.id} />
+                        <StoreIntegrationSection key={editing.id} companyId={editing.id} />
                       </section>
                     ) : null}
                   </div>

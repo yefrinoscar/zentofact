@@ -6,7 +6,7 @@
 // código de conexión: zfconn_v1_ + base64url(JSON). La tienda lo pega en su
 // admin y queda conectada.
 
-import { emitIntegrationEvent } from './events.js';
+import { serverKeyEnv } from './crypto.js';
 import { deliverOne } from './deliveries.js';
 import { provisionIntegration } from './provision.js';
 import {
@@ -54,10 +54,52 @@ export function decodeConnectionCode(code) {
   return JSON.parse(Buffer.from(value.slice(CONNECTION_CODE_PREFIX.length), 'base64url').toString('utf8'));
 }
 
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
+const INTERNAL_SUFFIXES = ['.localhost', '.internal', '.local'];
 
-/** https obligatorio, salvo localhost para pruebas. */
-export function validateWebhookUrl(value) {
+function ipv4Parts(host) {
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return null;
+  const parts = host.split('.').map(Number);
+  return parts.every((part) => part <= 255) ? parts : null;
+}
+
+function privateIpv4([a, b]) {
+  return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
+    (a === 198 && (b === 18 || b === 19)) || a >= 224;
+}
+
+/** IPv6 literal (sin corchetes) de loopback, no especificada, link-local, ULA o IPv4 mapeada privada. */
+function privateIpv6(host) {
+  const value = host.toLowerCase();
+  if (value === '::' || value === '::1') return true;
+  const mapped = value.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (mapped) return !ipv4Parts(mapped[1]) || privateIpv4(ipv4Parts(mapped[1]));
+  const hexMapped = value.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (hexMapped) {
+    const hi = parseInt(hexMapped[1], 16);
+    return privateIpv4([hi >> 8, hi & 255]);
+  }
+  const first = parseInt(value.split(':')[0] || '0', 16);
+  return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xff00) === 0xff00;
+}
+
+/** true si el host apunta a la red interna (loopback, privada, link-local, ULA o nombre interno). */
+export function isInternalWebhookHost(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!host || LOCAL_HOSTS.has(host) || INTERNAL_SUFFIXES.some((suffix) => host.endsWith(suffix))) return true;
+  const v4 = ipv4Parts(host);
+  if (v4) return privateIpv4(v4);
+  if (host.includes(':')) return privateIpv6(host);
+  return false;
+}
+
+/**
+ * https a un host público. Solo en entorno test (serverKeyEnv) se aceptan
+ * localhost/IPs privadas, y http a localhost, para pruebas locales.
+ * No resuelve DNS: un dominio público que resuelva a una IP interna no se detecta aquí.
+ */
+export function validateWebhookUrl(value, env = process.env) {
   const raw = String(value || '').trim();
   let url;
   try {
@@ -65,8 +107,13 @@ export function validateWebhookUrl(value) {
   } catch {
     throw new StoreIntegrationError('Escribe la URL completa del webhook de la tienda (https://…/hooks/zentofact).');
   }
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && LOCAL_HOSTS.has(url.hostname))) {
+  const testEnv = serverKeyEnv(env) === 'test';
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (url.protocol !== 'https:' && !(testEnv && url.protocol === 'http:' && LOCAL_HOSTS.has(host))) {
     throw new StoreIntegrationError('La URL del webhook debe usar https.');
+  }
+  if (!testEnv && isInternalWebhookHost(url.hostname)) {
+    throw new StoreIntegrationError('La URL del webhook debe apuntar a un dominio público de la tienda; no se aceptan localhost, IPs privadas ni nombres internos.');
   }
   if (url.username || url.password) throw new StoreIntegrationError('La URL del webhook no puede llevar usuario ni contraseña.');
   if (raw.length > 500) throw new StoreIntegrationError('La URL del webhook es demasiado larga.');
@@ -229,7 +276,7 @@ function credentialsResult(result, account, apiUrl) {
  */
 export async function connectStoreIntegration(pool, companyIdValue, input = {}, { env = process.env, origin = null } = {}) {
   const companyId = parseCompanyId(companyIdValue);
-  const webhookUrl = validateWebhookUrl(input.webhookUrl);
+  const webhookUrl = validateWebhookUrl(input.webhookUrl, env);
   const issuanceMode = input.issuanceMode ?? 'on_request';
   if (!ISSUANCE_MODES.includes(issuanceMode)) throw new StoreIntegrationError('Modo de emisión inválido.');
   const displayName = input.displayName == null ? null : String(input.displayName).trim().slice(0, 120) || null;
@@ -280,7 +327,7 @@ export async function rotateStoreIntegration(pool, companyIdValue, accountId, { 
 }
 
 /** PATCH: emisión, nota de crédito, URL del webhook (conserva el secreto), nombre y activación. */
-export async function updateStoreIntegration(pool, companyIdValue, accountId, patch = {}) {
+export async function updateStoreIntegration(pool, companyIdValue, accountId, patch = {}, { env = process.env } = {}) {
   const companyId = parseCompanyId(companyIdValue);
   return withTransaction(pool, async (db) => {
     const account = await loadAccount(db, companyId, accountId, { lock: true });
@@ -312,9 +359,19 @@ export async function updateStoreIntegration(pool, companyIdValue, accountId, pa
        where id=$1`,
       [account.id, JSON.stringify(settings), documentRequirement, displayName, patch.active === true],
     );
+    if (patch.active === true) {
+      // Lo pospuesto mientras estuvo apagada sale en la siguiente vuelta del worker.
+      await db.query(
+        `update integration_deliveries d set next_attempt_at=now(), updated_at=now()
+         from integration_endpoints e
+         where e.id=d.endpoint_id and e.channel_account_id=$1 and d.status='pending'
+           and d.last_error='integración desactivada'`,
+        [account.id],
+      );
+    }
 
     if (patch.webhookUrl !== undefined) {
-      const url = validateWebhookUrl(patch.webhookUrl);
+      const url = validateWebhookUrl(patch.webhookUrl, env);
       const endpoint = (await db.query(
         `select id from integration_endpoints where channel_account_id=$1 order by active desc, id desc limit 1`,
         [account.id],
@@ -329,27 +386,45 @@ export async function updateStoreIntegration(pool, companyIdValue, accountId, pa
   });
 }
 
-/** POST test: emite integration.ping y lo entrega en el acto para mostrar el resultado. */
+/**
+ * POST test: emite integration.ping y lo entrega en el acto para mostrar el
+ * resultado. El evento y la reserva de la entrega se confirman juntos, así el
+ * worker de entregas no puede tomarla antes y enviarla dos veces.
+ */
 export async function pingStoreIntegration(pool, companyIdValue, accountId, { fetchImpl } = {}) {
   const companyId = parseCompanyId(companyIdValue);
-  const account = await loadAccount(pool, companyId, accountId);
-  const endpoint = (await pool.query(
-    `select id from integration_endpoints where channel_account_id=$1 and active order by id desc limit 1`,
-    [account.id],
-  )).rows[0];
-  if (!endpoint) throw new StoreIntegrationError('La tienda no tiene un webhook activo.');
-  const eventId = await emitIntegrationEvent(pool, {
-    accountId: Number(account.id),
-    type: 'integration.ping',
-    payload: { accountId: Number(account.id) },
-  });
-  // Se reserva la entrega para que el worker no la envíe en paralelo.
-  const delivery = (await pool.query(
-    `update integration_deliveries set locked_until=now() + interval '60 seconds', updated_at=now()
-     where event_id=$1 and endpoint_id=$2 returning *`,
-    [eventId, endpoint.id],
-  )).rows[0];
-  if (!delivery) return { eventId, delivery: null };
+  const client = await pool.connect();
+  let eventId;
+  let delivery;
+  try {
+    await client.query('begin');
+    const account = await loadAccount(client, companyId, accountId);
+    const enabled = (await client.query('select integration_account_enabled($1) as enabled', [account.id])).rows[0].enabled;
+    if (!enabled) throw new StoreIntegrationError('La integración está desactivada. Actívala para probar el webhook.');
+    const endpoint = (await client.query(
+      `select id from integration_endpoints where channel_account_id=$1 and active order by id desc limit 1`,
+      [account.id],
+    )).rows[0];
+    if (!endpoint) throw new StoreIntegrationError('La tienda no tiene un webhook activo.');
+    eventId = Number((await client.query(
+      'select integration_emit_event($1, $2, null, null, $3::jsonb) as id',
+      [account.id, 'integration.ping', JSON.stringify({ accountId: Number(account.id) })],
+    )).rows[0].id);
+    delivery = (await client.query(
+      `update integration_deliveries set locked_until=now() + interval '60 seconds', updated_at=now()
+       where event_id=$1 and endpoint_id=$2 and status='pending' and (locked_until is null or locked_until < now())
+       returning *`,
+      [eventId, endpoint.id],
+    )).rows[0] || null;
+    await client.query('commit');
+  } catch (error) {
+    await client.query('rollback').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+  const describe = async () => describeAccount(pool, await loadAccount(pool, companyId, accountId));
+  if (!delivery) return { eventId, delivery: null, account: await describe() };
   const result = await deliverOne(pool, delivery, fetchImpl ? { fetchImpl } : {});
-  return { eventId, delivery: result, account: await describeAccount(pool, await loadAccount(pool, companyId, account.id)) };
+  return { eventId, delivery: result, account: await describe() };
 }
