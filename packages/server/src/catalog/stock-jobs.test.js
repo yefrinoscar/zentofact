@@ -953,7 +953,7 @@ test('el listado de la cola filtra por estado y pagina en el servidor', async ()
   assert.equal(listCall.params[1], 'failed');
   assert.equal(listCall.params[2], 50);
   assert.equal(listCall.params[3], 50);
-  assert.match(listCall.sql, /order by case when j\.status in \('failed', 'skipped'\) then 0 else 1 end/i);
+  assert.match(listCall.sql, /order by order_row\.ordered_at desc nulls last, j\.id desc/i);
 
   const countCall = calls.find((call) => /count\(\*\)::int as total/i.test(call.sql));
   assert.ok(countCall, 'se cuenta el total con el mismo filtro');
