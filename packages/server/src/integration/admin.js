@@ -6,6 +6,7 @@
 // código de conexión: zfconn_v1_ + base64url(JSON). La tienda lo pega en su
 // admin y queda conectada.
 
+import { ensureSystemConfigTable } from '../system-config.js';
 import { serverKeyEnv } from './crypto.js';
 import { deliverOne } from './deliveries.js';
 import { provisionIntegration } from './provision.js';
@@ -28,13 +29,110 @@ export class StoreIntegrationError extends Error {
 
 const normalizeBaseUrl = (value) => String(value || '').trim().replace(/\/+$/, '').replace(/\/api\/v1$/, '');
 
-/** Base del API que usará la tienda (sin /api/v1). */
-export function publicApiUrl(env = process.env, origin = null) {
-  const explicit = String(env.INTEGRATION_PUBLIC_API_URL || '').trim();
-  if (explicit) return normalizeBaseUrl(explicit);
-  const domain = String(env.RAILWAY_PUBLIC_DOMAIN || '').trim();
-  if (domain) return `https://${domain.replace(/^https?:\/\//, '').replace(/\/+$/, '')}`;
-  return normalizeBaseUrl(origin);
+export const STORE_INTEGRATION_SETTINGS_KEY = 'store_integration';
+
+/**
+ * Base del API que usará la tienda (sin /api/v1) y de dónde sale:
+ * la URL guardada desde el admin, el dominio público que asigna Railway o,
+ * en local, el origen de la petición.
+ */
+export function resolvePublicApiUrl({ saved = null, env = process.env, origin = null } = {}) {
+  const explicit = normalizeBaseUrl(saved);
+  if (explicit) return { apiUrl: explicit, source: 'saved' };
+  const domain = String(env.RAILWAY_PUBLIC_DOMAIN || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+  if (domain) return { apiUrl: `https://${domain}`, source: 'railway' };
+  return { apiUrl: normalizeBaseUrl(origin), source: 'request' };
+}
+
+/**
+ * Valida la URL del API para tiendas guardada desde el admin. Devuelve la
+ * base normalizada (sin barra final ni /api/v1) o null si viene vacía.
+ * https a un host público; solo en entorno test se acepta http a localhost.
+ */
+export function normalizePublicApiUrl(value, env = process.env) {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string') throw new StoreIntegrationError('La URL del API debe ser texto.');
+  const raw = value.trim();
+  if (!raw) return null;
+  if (raw.length > 300) throw new StoreIntegrationError('La URL del API es demasiado larga.');
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new StoreIntegrationError('Escribe la URL completa del API (https://api.tu-dominio.com).');
+  }
+  const testEnv = serverKeyEnv(env) === 'test';
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (url.protocol !== 'https:' && !(testEnv && url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(host))) {
+    throw new StoreIntegrationError('La URL del API debe usar https.');
+  }
+  if (!testEnv && isInternalWebhookHost(url.hostname)) {
+    throw new StoreIntegrationError('La URL del API debe ser un dominio público; no se aceptan localhost, IPs privadas ni nombres internos.');
+  }
+  if (url.username || url.password) throw new StoreIntegrationError('La URL del API no puede llevar usuario ni contraseña.');
+  if (url.search || url.hash || raw.includes('?') || raw.includes('#')) {
+    throw new StoreIntegrationError('La URL del API no puede llevar parámetros (?) ni fragmentos (#).');
+  }
+  return normalizeBaseUrl(`${url.origin}${url.pathname}`);
+}
+
+/** URL del API para tiendas guardada desde el admin (global para la instalación), o null. */
+export async function loadSavedPublicApiUrl(db) {
+  try {
+    const row = (await db.query('select value from system_settings where key=$1', [STORE_INTEGRATION_SETTINGS_KEY])).rows[0];
+    return normalizeBaseUrl(row?.value?.publicApiUrl) || null;
+  } catch (error) {
+    if (error?.code === '42P01') return null; // system_settings aún no existe
+    throw error;
+  }
+}
+
+const MISSING_API_URL = 'Falta la URL del API para la tienda. Guárdala en Empresas → Canales → Tienda web.';
+
+async function publicApiUrlFor(db, { env = process.env, origin = null } = {}) {
+  return resolvePublicApiUrl({ saved: await loadSavedPublicApiUrl(db), env, origin });
+}
+
+const HEALTH_TIMEOUT_MS = 5_000;
+
+async function assertZentofactHealth(apiUrl, fetchImpl) {
+  const target = `${apiUrl}/health`;
+  const unreachable = `No se pudo comprobar ${target}: no respondió como el API de Zentofact. Revisa que el dominio apunte a este API.`;
+  let response;
+  try {
+    response = await fetchImpl(target, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) });
+  } catch {
+    throw new StoreIntegrationError(unreachable);
+  }
+  const body = response.status === 200 ? await response.json().catch(() => null) : null;
+  if (body?.service !== 'zentofact-api') throw new StoreIntegrationError(unreachable);
+}
+
+/**
+ * PUT: guarda (o borra con null/'') la URL del API para tiendas. Antes de
+ * guardar comprueba que ${url}/health responda como el API de Zentofact.
+ */
+export async function saveStoreIntegrationSettings(db, input = {}, {
+  env = process.env,
+  origin = null,
+  actorId = null,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  const publicApiUrl = normalizePublicApiUrl(input.publicApiUrl, env);
+  if (publicApiUrl) await assertZentofactHealth(publicApiUrl, fetchImpl);
+  await ensureSystemConfigTable(db);
+  if (publicApiUrl) {
+    await db.query(
+      `insert into system_settings (key, value, updated_at, updated_by)
+       values ($1, $2::jsonb, now(), $3)
+       on conflict (key) do update set value=excluded.value, updated_at=now(), updated_by=excluded.updated_by`,
+      [STORE_INTEGRATION_SETTINGS_KEY, JSON.stringify({ publicApiUrl }), actorId == null ? null : String(actorId)],
+    );
+  } else {
+    await db.query('delete from system_settings where key=$1', [STORE_INTEGRATION_SETTINGS_KEY]);
+  }
+  const { apiUrl, source } = await publicApiUrlFor(db, { env, origin });
+  return { apiUrl, apiUrlSource: source };
 }
 
 export function encodeConnectionCode({ apiUrl, apiKey, webhookSecret, account }) {
@@ -245,8 +343,10 @@ export async function listStoreIntegrations(db, companyIdValue, { env = process.
      order by a.id`,
     [companyId],
   )).rows;
+  const { apiUrl, source } = await publicApiUrlFor(db, { env, origin });
   return {
-    apiUrl: publicApiUrl(env, origin),
+    apiUrl,
+    apiUrlSource: source,
     accounts: await Promise.all(accounts.map((account) => describeAccount(db, account))),
   };
 }
@@ -280,8 +380,8 @@ export async function connectStoreIntegration(pool, companyIdValue, input = {}, 
   const issuanceMode = input.issuanceMode ?? 'on_request';
   if (!ISSUANCE_MODES.includes(issuanceMode)) throw new StoreIntegrationError('Modo de emisión inválido.');
   const displayName = input.displayName == null ? null : String(input.displayName).trim().slice(0, 120) || null;
-  const apiUrl = publicApiUrl(env, origin);
-  if (!apiUrl) throw new StoreIntegrationError('Configura INTEGRATION_PUBLIC_API_URL en el API de Zentofact.', 500);
+  const { apiUrl } = await publicApiUrlFor(pool, { env, origin });
+  if (!apiUrl) throw new StoreIntegrationError(MISSING_API_URL, 500);
 
   return withTransaction(pool, async (db) => {
     await assertCompany(db, companyId);
@@ -306,8 +406,8 @@ export async function connectStoreIntegration(pool, companyIdValue, input = {}, 
 /** POST rotate: llave y secreto nuevos para la misma URL; las llaves anteriores quedan revocadas. */
 export async function rotateStoreIntegration(pool, companyIdValue, accountId, { env = process.env, origin = null } = {}) {
   const companyId = parseCompanyId(companyIdValue);
-  const apiUrl = publicApiUrl(env, origin);
-  if (!apiUrl) throw new StoreIntegrationError('Configura INTEGRATION_PUBLIC_API_URL en el API de Zentofact.', 500);
+  const { apiUrl } = await publicApiUrlFor(pool, { env, origin });
+  if (!apiUrl) throw new StoreIntegrationError(MISSING_API_URL, 500);
   return withTransaction(pool, async (db) => {
     const account = await loadAccount(db, companyId, accountId, { lock: true });
     const endpoint = (await db.query(

@@ -20,8 +20,7 @@ test('PostgreSQL real: conectar, rotar, editar, desactivar y probar la tienda we
   process.env.NODE_ENV = 'test';
   delete process.env.RAILWAY_ENVIRONMENT_NAME;
   delete process.env.RAILWAY_ENVIRONMENT;
-  delete process.env.RAILWAY_PUBLIC_DOMAIN;
-  process.env.INTEGRATION_PUBLIC_API_URL = 'https://api.zentofact.test';
+  process.env.RAILWAY_PUBLIC_DOMAIN = 'api.zentofact.test';
 
   const core = await import('@zentofact/core');
   const db = core.pool;
@@ -44,7 +43,7 @@ test('PostgreSQL real: conectar, rotar, editar, desactivar y probar la tienda we
     let first;
     await t.test('sin tienda: lista vacía con la URL pública', async () => {
       const listed = await adminApi.listStoreIntegrations(db, company.id);
-      assert.deepEqual(listed, { apiUrl: 'https://api.zentofact.test', accounts: [] });
+      assert.deepEqual(listed, { apiUrl: 'https://api.zentofact.test', apiUrlSource: 'railway', accounts: [] });
       await assert.rejects(adminApi.listStoreIntegrations(db, 999999), /No existe la empresa/);
     });
 
@@ -249,6 +248,43 @@ test('PostgreSQL real: conectar, rotar, editar, desactivar y probar la tienda we
       const { account } = await adminApi.updateStoreIntegration(db, company.id, first.accountId, { webhookUrl: endpoint.url });
       assert.equal(account.endpoint.active, true);
       assert.equal(account.endpoint.disabledReason, null);
+    });
+
+    await t.test('URL del API guardada desde el admin: va en el código y al borrarla vuelve la automática', async () => {
+      const healthy = async (target) => {
+        assert.equal(target, 'https://tienda-api.zentofact.test/health');
+        return Response.json({ ok: true, service: 'zentofact-api' });
+      };
+      await assert.rejects(
+        adminApi.saveStoreIntegrationSettings(db, { publicApiUrl: 'https://caido.zentofact.test' }, { fetchImpl: async () => new Response('', { status: 502 }) }),
+        /No se pudo comprobar/,
+      );
+      assert.equal((await adminApi.listStoreIntegrations(db, company.id)).apiUrlSource, 'railway');
+
+      const saved = await adminApi.saveStoreIntegrationSettings(db, { publicApiUrl: 'https://tienda-api.zentofact.test/api/v1/' }, { fetchImpl: healthy, actorId: 'u1' });
+      assert.deepEqual(saved, { apiUrl: 'https://tienda-api.zentofact.test', apiUrlSource: 'saved' });
+      const row = (await db.query(`select value, updated_by from system_settings where key='store_integration'`)).rows[0];
+      assert.deepEqual(row, { value: { publicApiUrl: 'https://tienda-api.zentofact.test' }, updated_by: 'u1' });
+      const listed = await adminApi.listStoreIntegrations(db, company.id);
+      assert.equal(listed.apiUrl, 'https://tienda-api.zentofact.test');
+      assert.equal(listed.apiUrlSource, 'saved');
+      const rotated = await adminApi.rotateStoreIntegration(db, company.id, first.accountId);
+      assert.equal(adminApi.decodeConnectionCode(rotated.connectionCode).apiUrl, 'https://tienda-api.zentofact.test');
+      first = rotated;
+
+      const cleared = await adminApi.saveStoreIntegrationSettings(db, { publicApiUrl: null });
+      assert.deepEqual(cleared, { apiUrl: 'https://api.zentofact.test', apiUrlSource: 'railway' });
+      assert.equal((await db.query(`select count(*)::int as n from system_settings where key='store_integration'`)).rows[0].n, 0);
+      const again = await adminApi.rotateStoreIntegration(db, company.id, first.accountId);
+      assert.equal(adminApi.decodeConnectionCode(again.connectionCode).apiUrl, 'https://api.zentofact.test');
+      first = again;
+
+      delete process.env.RAILWAY_PUBLIC_DOMAIN;
+      assert.deepEqual(
+        await adminApi.saveStoreIntegrationSettings(db, { publicApiUrl: '' }, { origin: 'http://127.0.0.1:3010' }),
+        { apiUrl: 'http://127.0.0.1:3010', apiUrlSource: 'request' },
+      );
+      process.env.RAILWAY_PUBLIC_DOMAIN = 'api.zentofact.test';
     });
 
     await t.test('reconectar reutiliza la cuenta y deja una sola llave activa', async () => {

@@ -1548,6 +1548,17 @@ function requestOrigin(c) {
   return `${proto}://${host}`;
 }
 const storeIntegrationStatus = (e) => Number(e?.status) || (e?.name === 'StoreIntegrationError' ? 400 : 500);
+// URL del API para tiendas: global para la instalación, por eso exige administrador.
+app.put('/store-integration/settings', requirePermission('companies'), requireAdmin(), async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    return ok(c, await storeIntegrationAdmin.saveStoreIntegrationSettings(core.pool, body, {
+      env: process.env,
+      origin: requestOrigin(c),
+      actorId: c.get('user')?.id,
+    }));
+  } catch (e) { return fail(c, e, storeIntegrationStatus(e)); }
+});
 app.get('/companies/:id/store-integration', requirePermission('companies'), async (c) => {
   try { return ok(c, await storeIntegrationAdmin.listStoreIntegrations(core.pool, c.req.param('id'), { origin: requestOrigin(c) })); }
   catch (e) { return fail(c, e, storeIntegrationStatus(e)); }
