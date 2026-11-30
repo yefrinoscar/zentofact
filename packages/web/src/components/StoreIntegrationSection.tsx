@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
+import { usePermissions } from '@/hooks/usePermissions';
 
 // Tienda web conectada por la API de integración v1 (docs/store-integration-api-v1.md).
 type IssuanceMode = 'on_request' | 'always';
@@ -28,7 +29,8 @@ type StoreAccount = {
     failingDeliveries: number;
   } | null;
 };
-type StoreIntegrations = { apiUrl: string; accounts: StoreAccount[] };
+type ApiUrlSource = 'saved' | 'railway' | 'request';
+type StoreIntegrations = { apiUrl: string; apiUrlSource: ApiUrlSource; accounts: StoreAccount[] };
 type Credentials = { accountId: number; connectionCode: string; account: StoreAccount };
 
 const ISSUANCE_LABEL: Record<IssuanceMode, string> = {
@@ -236,6 +238,70 @@ function ConnectedStore({ companyId, account, onRotated }: { companyId: number; 
   );
 }
 
+function PublicApiUrlRow({ apiUrl, source }: { apiUrl: string; source: ApiUrlSource }) {
+  const queryClient = useQueryClient();
+  const { isAdmin, isSuperadmin } = usePermissions();
+  const [draft, setDraft] = useState<string | null>(null);
+  const save = useMutation({
+    mutationFn: (publicApiUrl: string | null) => api.updateStoreIntegrationSettings({ publicApiUrl }),
+    onSuccess: () => {
+      setDraft(null);
+      // La URL es global: refresca la tienda web de todas las empresas.
+      void queryClient.invalidateQueries({ queryKey: ['store-integration'] });
+    },
+  });
+  const canEdit = isAdmin || isSuperadmin;
+  const editing = draft !== null;
+  return (
+    <div className="mt-4 border-t border-border pt-3 text-sm">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
+          <p className="text-xs font-medium text-muted-foreground">URL del API para la tienda</p>
+          {!editing && (
+            <p className="mt-0.5 break-all">
+              <span className="font-mono text-xs">{apiUrl || 'sin URL pública'}</span>
+              <span className="ml-2 text-xs text-muted-foreground">{source === 'saved' ? 'personalizada' : 'detectada automáticamente'}</span>
+            </p>
+          )}
+        </div>
+        {canEdit && !editing && (
+          <Button type="button" variant="ghost" size="sm" className="self-start sm:self-auto" onClick={() => { save.reset(); setDraft(apiUrl); }}>Editar</Button>
+        )}
+      </div>
+      {editing && (
+        <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center">
+          <Input
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            placeholder="https://api.tu-dominio.com"
+            inputMode="url"
+            className="font-mono text-xs sm:flex-1"
+            aria-label="URL del API para la tienda"
+            autoFocus
+          />
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" disabled={save.isPending || !draft.trim()} onClick={() => save.mutate(draft.trim())}>
+              {save.isPending && save.variables !== null && <Loader2 className="size-4 animate-spin" />}
+              Guardar
+            </Button>
+            {source === 'saved' && (
+              <Button type="button" variant="ghost" disabled={save.isPending} onClick={() => save.mutate(null)}>
+                {save.isPending && save.variables === null && <Loader2 className="size-4 animate-spin" />}
+                Usar la automática
+              </Button>
+            )}
+            <Button type="button" variant="ghost" disabled={save.isPending} onClick={() => setDraft(null)}>Cancelar</Button>
+          </div>
+        </div>
+      )}
+      <p className="mt-1 text-xs text-muted-foreground">
+        Va dentro del código de conexión. Cámbiala solo si el API tiene un dominio propio; los códigos ya generados conservan la URL anterior (genera uno nuevo).
+      </p>
+      {save.error && <p className="mt-1 text-xs text-destructive">{errorText(save.error)}</p>}
+    </div>
+  );
+}
+
 export default function StoreIntegrationSection({ companyId }: { companyId: number }) {
   const queryClient = useQueryClient();
   const [code, setCode] = useState<string | null>(null);
@@ -268,7 +334,7 @@ export default function StoreIntegrationSection({ companyId }: { companyId: numb
         ? <ConnectedStore key={account.id} companyId={companyId} account={account} onRotated={showCredentials} />
         : <ConnectForm companyId={companyId} onConnected={showCredentials} />)}
       {code && <ConnectionCode code={code} onDone={() => setCode(null)} />}
-      {query.data && <p className="mt-3 text-xs text-muted-foreground">API para la tienda: <span className="font-mono">{query.data.apiUrl || 'sin URL pública'}</span></p>}
+      {query.data && <PublicApiUrlRow apiUrl={query.data.apiUrl} source={query.data.apiUrlSource} />}
     </>
   );
 }

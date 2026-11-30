@@ -4,7 +4,9 @@ import {
   CONNECTION_CODE_PREFIX,
   decodeConnectionCode,
   encodeConnectionCode,
-  publicApiUrl,
+  normalizePublicApiUrl,
+  resolvePublicApiUrl,
+  saveStoreIntegrationSettings,
   validateWebhookUrl,
 } from './admin.js';
 
@@ -26,11 +28,66 @@ test('código de conexión: prefijo, base64url sin relleno y JSON v1', () => {
   });
 });
 
-test('URL pública del API: variable explícita, dominio de Railway u origen', () => {
-  assert.equal(publicApiUrl({ INTEGRATION_PUBLIC_API_URL: 'https://api.example.com/api/v1/', RAILWAY_PUBLIC_DOMAIN: 'x.up.railway.app' }), 'https://api.example.com');
-  assert.equal(publicApiUrl({ RAILWAY_PUBLIC_DOMAIN: 'zentofact-api.up.railway.app' }), 'https://zentofact-api.up.railway.app');
-  assert.equal(publicApiUrl({}, 'http://127.0.0.1:3010/'), 'http://127.0.0.1:3010');
-  assert.equal(publicApiUrl({}, null), '');
+test('URL pública del API: guardada, dominio de Railway u origen', () => {
+  const railway = { RAILWAY_PUBLIC_DOMAIN: 'zentofact-api.up.railway.app' };
+  assert.deepEqual(
+    resolvePublicApiUrl({ saved: 'https://api.example.com/api/v1/', env: railway, origin: 'http://127.0.0.1:3010' }),
+    { apiUrl: 'https://api.example.com', source: 'saved' },
+  );
+  assert.deepEqual(resolvePublicApiUrl({ saved: null, env: railway, origin: 'http://127.0.0.1:3010' }), { apiUrl: 'https://zentofact-api.up.railway.app', source: 'railway' });
+  assert.deepEqual(resolvePublicApiUrl({ saved: '  ', env: { RAILWAY_PUBLIC_DOMAIN: 'https://x.up.railway.app/' } }), { apiUrl: 'https://x.up.railway.app', source: 'railway' });
+  assert.deepEqual(resolvePublicApiUrl({ env: {}, origin: 'http://127.0.0.1:3010/' }), { apiUrl: 'http://127.0.0.1:3010', source: 'request' });
+  assert.deepEqual(resolvePublicApiUrl({ env: {}, origin: null }), { apiUrl: '', source: 'request' });
+});
+
+test('URL del API para tiendas: valida y normaliza', () => {
+  const live = { RAILWAY_ENVIRONMENT_NAME: 'production' };
+  const testEnv = { NODE_ENV: 'test' };
+  assert.equal(normalizePublicApiUrl(null, live), null);
+  assert.equal(normalizePublicApiUrl('', live), null);
+  assert.equal(normalizePublicApiUrl('   ', live), null);
+  assert.equal(normalizePublicApiUrl(' https://API.example.com/ ', live), 'https://api.example.com');
+  assert.equal(normalizePublicApiUrl('https://api.example.com/api/v1/', live), 'https://api.example.com');
+  assert.equal(normalizePublicApiUrl('https://example.com/zentofact/', live), 'https://example.com/zentofact');
+  assert.equal(normalizePublicApiUrl('https://api.example.com:8443', live), 'https://api.example.com:8443');
+  assert.throws(() => normalizePublicApiUrl('api.example.com', live), /URL completa/);
+  assert.throws(() => normalizePublicApiUrl('http://api.example.com', live), /https/);
+  assert.throws(() => normalizePublicApiUrl('ftp://api.example.com', live), /https/);
+  assert.throws(() => normalizePublicApiUrl('https://user:pass@api.example.com', live), /usuario/);
+  assert.throws(() => normalizePublicApiUrl('https://api.example.com/?a=1', live), /parámetros/);
+  assert.throws(() => normalizePublicApiUrl('https://api.example.com/#x', live), /parámetros/);
+  assert.throws(() => normalizePublicApiUrl('https://api.example.com/?', live), /parámetros/);
+  assert.throws(() => normalizePublicApiUrl('https://localhost', live), /dominio público/);
+  assert.throws(() => normalizePublicApiUrl('https://10.0.0.5', live), /dominio público/);
+  assert.throws(() => normalizePublicApiUrl('http://localhost:3010', live), /https/);
+  assert.throws(() => normalizePublicApiUrl(42, live), /texto/);
+  assert.throws(() => normalizePublicApiUrl(`https://api.example.com/${'a'.repeat(300)}`, live), /larga/);
+  // Solo en test: http a localhost/127.0.0.1.
+  assert.equal(normalizePublicApiUrl('http://localhost:3010/', testEnv), 'http://localhost:3010');
+  assert.equal(normalizePublicApiUrl('http://127.0.0.1:3010/api/v1', testEnv), 'http://127.0.0.1:3010');
+  assert.throws(() => normalizePublicApiUrl('http://10.0.0.5:3010', testEnv), /https/);
+});
+
+test('guardar la URL del API comprueba /health antes de tocar la BD', async () => {
+  const live = { RAILWAY_ENVIRONMENT_NAME: 'production' };
+  const db = { query: async () => { throw new Error('no debe consultar la BD'); } };
+  const respond = (status, body) => async () => new Response(JSON.stringify(body), { status });
+  const calls = [];
+  const fetchSpy = async (target, init) => { calls.push({ target, init }); return new Response('nope', { status: 503 }); };
+  await assert.rejects(
+    saveStoreIntegrationSettings(db, { publicApiUrl: 'https://api.example.com/api/v1' }, { env: live, fetchImpl: fetchSpy }),
+    /No se pudo comprobar https:\/\/api\.example\.com\/health/,
+  );
+  assert.equal(calls[0].target, 'https://api.example.com/health');
+  await assert.rejects(
+    saveStoreIntegrationSettings(db, { publicApiUrl: 'https://api.example.com' }, { env: live, fetchImpl: respond(200, { ok: true, service: 'otra-cosa' }) }),
+    /API de Zentofact/,
+  );
+  await assert.rejects(
+    saveStoreIntegrationSettings(db, { publicApiUrl: 'https://api.example.com' }, { env: live, fetchImpl: async () => { throw new TypeError('fetch failed'); } }),
+    /No se pudo comprobar/,
+  );
+  await assert.rejects(saveStoreIntegrationSettings(db, { publicApiUrl: 'http://api.example.com' }, { env: live }), /https/);
 });
 
 const TEST_ENV = { NODE_ENV: 'test' };

@@ -822,6 +822,9 @@ const apiHttp = {
     req(`/companies/${companyId}/store-integration/${accountId}/rotate`, { method: 'POST' }),
   testStoreIntegration: (companyId: number, accountId: number) =>
     req(`/companies/${companyId}/store-integration/${accountId}/test`, { method: 'POST' }),
+  // URL del API para tiendas: global para la instalación (solo administrador). null la borra.
+  updateStoreIntegrationSettings: (data: { publicApiUrl: string | null }) =>
+    req<{ apiUrl: string; apiUrlSource: 'saved' | 'railway' | 'request' }>('/store-integration/settings', { method: 'PUT', body: JSON.stringify(data) }),
   testSunatConnection: (id: number, environment: 'beta' | 'produccion') => req(`/companies/${id}/test-sunat`, { method: 'POST', body: JSON.stringify({ environment }) }),
   // Empresa activa: estado del cliente (localStorage en web)
   getActiveCompanyId: async () => { const v = localStorage.getItem('activeCompanyId'); return v ? Number(v) : null; },
