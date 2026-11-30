@@ -123,7 +123,7 @@ export async function provisionIntegration(db, options, { env = process.env } = 
     await client.query(
       `insert into integration_keys (key_id, channel_account_id, env, secret_hash, scopes, label)
        values ($1, $2, $3, $4, $5, $6)`,
-      [key.keyId, accountId, keyEnv, key.secretHash, options.scopes, 'provision-cli'],
+      [key.keyId, accountId, keyEnv, key.secretHash, options.scopes || [...SCOPES], options.label || 'provision-cli'],
     );
     let webhookSecret = null;
     if (options.webhookUrl) {
