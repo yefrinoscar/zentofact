@@ -8,7 +8,7 @@ Any Medusa Admin credential. An ERP uses a Medusa **secret API key** (Settings �
 
 ## Capabilities
 
-`GET /admin/erp/capabilities` → `200 { "orderDocuments": 1, "orderConfirm": 1 }`
+`GET /admin/integrations/capabilities` → `200 { "orderDocuments": 1, "orderConfirm": 1 }`
 
 - `orderDocuments: 1`: the routes below exist.
 - `orderConfirm: 1`: `POST /admin/orders/:id/confirm` exists. It marks the order as confirmed by the merchant (`metadata.confirmed_at`) and sends the store's confirmation email once. It returns 200 and is safe to repeat.

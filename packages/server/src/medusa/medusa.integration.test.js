@@ -138,7 +138,7 @@ function createFakeMedusa() {
     if (req.method === 'GET' && path === '/admin/stock-locations') {
       return ok({ stock_locations: pick(state.locations) });
     }
-    if (req.method === 'GET' && path === '/admin/erp/capabilities') {
+    if (req.method === 'GET' && path === '/admin/integrations/capabilities') {
       return state.capabilities ? ok(state.capabilities) : send(res, 404, { message: 'Not found' });
     }
     if (req.method === 'GET' && path === '/admin/orders') {

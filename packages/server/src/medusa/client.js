@@ -139,10 +139,10 @@ export function createMedusaClient({
       const data = await request('GET', '/admin/stock-locations', { query: { limit: 100, fields: 'id,name' } });
       return (data.stock_locations || []).map((location) => ({ id: location.id, name: location.name || location.id }));
     },
-    /** null cuando la tienda no expone /admin/erp/capabilities (404). */
+    /** null cuando la tienda no expone /admin/integrations/capabilities (404). */
     async getCapabilities() {
       try {
-        return await request('GET', '/admin/erp/capabilities');
+        return await request('GET', '/admin/integrations/capabilities');
       } catch (error) {
         if (error instanceof MedusaApiError && error.status === 404) return null;
         throw error;

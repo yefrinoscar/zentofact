@@ -7,7 +7,7 @@ Una tienda Medusa (v2) es un canal de Zentofact, igual que Falabella, Ripley o M
 1. En la tienda (admin de Medusa): **Configuraciones → Claves API Secretas → Crear**, con el nombre «Zentofact». Copia la clave (`sk_…`); Medusa la muestra una sola vez.
 2. En Zentofact: **Empresas → empresa → Canales → Tiendas Medusa → Agregar tienda**.
    - Escribe la URL del backend de Medusa (por ejemplo `https://mi-tienda-medusa.up.railway.app`) y pega la clave.
-   - **Probar** valida la clave con `GET /admin/stores`, `GET /admin/stock-locations` y `GET /admin/erp/capabilities`. Muestra el nombre de la tienda, sus almacenes y lo que Zentofact le enviará.
+   - **Probar** valida la clave con `GET /admin/stores`, `GET /admin/stock-locations` y `GET /admin/integrations/capabilities`. Muestra el nombre de la tienda, sus almacenes y lo que Zentofact le enviará.
    - Elige el almacén del que sale el stock y el modo de emisión (a pedido / siempre) y pulsa **Guardar tienda**.
 3. La tienda queda conectada con el stock **en pausa**. Revisa **Comparar stock** y, si las cifras cuadran, activa **Enviar stock**.
 4. La lectura de pedidos de todas las tiendas Medusa se enciende o apaga en **Configuración del sistema → Lectura de pedidos de Tiendas Medusa** (flag `medusa_sync`).
