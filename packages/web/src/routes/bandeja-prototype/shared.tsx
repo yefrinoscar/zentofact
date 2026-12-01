@@ -402,7 +402,7 @@ export function ActionButton({
   return null;
 }
 
-export function ChannelMark({ code, className }: { code?: string | null; className?: string }) {
+export function ChannelMark({ code, name, className }: { code?: string | null; name?: string | null; className?: string }) {
   const value = String(code || '').trim().toLowerCase();
   if (value === 'falabella') {
     return <img src={falabellaLogo} alt="Falabella" title="Falabella" className={cn('size-5 shrink-0 rounded-sm object-contain', className)} />;
@@ -418,7 +418,7 @@ export function ChannelMark({ code, className }: { code?: string | null; classNa
     return <img src={mercadoLibreLogo} alt="Mercado Libre" title="Mercado Libre" className={cn('size-5 shrink-0 rounded-sm object-contain', className)} />;
   }
   return (
-    <span className={cn('grid size-5 shrink-0 place-items-center rounded-sm bg-teal-100 text-[9px] font-bold text-teal-800', className)} title="Tienda" aria-label="Tienda">
+    <span className={cn('grid size-5 shrink-0 place-items-center rounded-sm bg-teal-100 text-[9px] font-bold text-teal-800', className)} title={name || 'Tienda'} aria-label={name || 'Tienda'}>
       T
     </span>
   );
@@ -801,7 +801,7 @@ export function BoardCard({
   return (
     <li className="rounded-lg border border-white/80 bg-white p-2.5 shadow-sm">
       <div className="flex items-center gap-1.5">
-        <ChannelMark code={order.channelCode} />
+        <ChannelMark code={order.channelCode} name={order.channelName} />
         <CopyableOrderNumber value={order.externalOrderNumber} />
       </div>
       <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
@@ -861,7 +861,7 @@ export function BoardOrder({ order }: { order: LogisticsOrder }) {
   const [preview, setPreview] = useState<ProductPreview | null>(null);
   return (
     <li className="flex items-center gap-2 py-1.5">
-      <ChannelMark code={order.channelCode} />
+      <ChannelMark code={order.channelCode} name={order.channelName} />
       <CopyableOrderNumber value={order.externalOrderNumber} />
       {item && <ProductThumb item={item} className="size-10 rounded" onOpen={setPreview} />}
       <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">

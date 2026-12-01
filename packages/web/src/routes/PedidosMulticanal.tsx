@@ -77,6 +77,7 @@ import {
   logisticsDeliverSuccessCopy,
   mercadoLibreDispatchCopy,
   sellerDispatchesMercadoLibre,
+  isMedusaChannelName,
 } from '../lib/logistics-inbox';
 import {
   buildManualOrderEditPayload,
@@ -1859,7 +1860,7 @@ export default function PedidosMulticanal() {
                       )}
                       <PropertyRow icon={<Store />} label="Origen">
                         {originLabel(detail)}
-                        {detail.channelCode !== 'manual' && detail.channelAccountName ? <span className="text-muted-foreground"> · {detail.channelAccountName}</span> : null}
+                        {detail.channelCode !== 'manual' && detail.channelAccountName && !isMedusaChannelName(detail.channelName) ? <span className="text-muted-foreground"> · {detail.channelAccountName}</span> : null}
                       </PropertyRow>
                       <PropertyRow icon={<UserRound />} label="Vendedor">{seller || <EmptyValue />}</PropertyRow>
                       {detail.createdByName && detail.createdByName !== seller && <PropertyRow icon={<UserRound />} label="Registrado por">{detail.createdByName}</PropertyRow>}

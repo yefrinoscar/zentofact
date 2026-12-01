@@ -12,7 +12,7 @@ import {
   useReactTable,
 } from '@tanstack/react-table';
 import api from '../lib/api';
-import StoreIntegrationSection from '@/components/StoreIntegrationSection';
+import MedusaStoresSection from '@/components/MedusaStoresSection';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -962,7 +962,7 @@ export default function Companies() {
 
                     {editing?.id ? (
                       <section className="pt-7">
-                        <StoreIntegrationSection key={editing.id} companyId={editing.id} />
+                        <MedusaStoresSection key={editing.id} companyId={editing.id} />
                       </section>
                     ) : null}
                   </div>
