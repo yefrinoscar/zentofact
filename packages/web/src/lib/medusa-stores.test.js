@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   capabilitiesText,
+  changeKeyLocation,
   deliveryErrorText,
   stockDelta,
   stockSummary,
@@ -39,4 +40,14 @@ test('errores de entrega y capacidades', () => {
   assert.equal(capabilitiesText({ orderDocuments: true, orderConfirm: true }), 'pedidos, despacho, stock, comprobantes, confirmación');
   assert.equal(stockDelta({ currentStocked: null, targetStocked: 4 }), 4);
   assert.equal(stockDelta({ currentStocked: 10, targetStocked: 7 }), -3);
+});
+
+test('cambiar clave: almacén conservado, a elegir o único', () => {
+  const two = [{ id: 'sloc_1', name: 'Lima' }, { id: 'sloc_2', name: 'Cusco' }];
+  assert.deepEqual(changeKeyLocation('sloc_1', null, null), { needsLocation: false, selectedLocation: 'sloc_1' });
+  assert.deepEqual(changeKeyLocation('sloc_1', two, null), { needsLocation: false, selectedLocation: 'sloc_1' });
+  assert.deepEqual(changeKeyLocation(null, two, null), { needsLocation: true, selectedLocation: null });
+  assert.deepEqual(changeKeyLocation(null, two, 'sloc_2'), { needsLocation: true, selectedLocation: 'sloc_2' });
+  assert.deepEqual(changeKeyLocation('sloc_gone', [two[0]], null), { needsLocation: true, selectedLocation: 'sloc_1' });
+  assert.deepEqual(changeKeyLocation(null, [], null), { needsLocation: true, selectedLocation: null });
 });

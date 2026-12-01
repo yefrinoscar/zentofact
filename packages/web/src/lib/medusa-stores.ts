@@ -101,6 +101,7 @@ const EVENT_LABEL: Record<string, string> = {
   'order.delivered': 'Entrega',
   'document.accepted': 'Comprobante',
   'document.voided': 'Anulación',
+  'order.sync': 'Reenvío del despacho',
 };
 
 export function formatDateTime(value: string | null) {
@@ -152,4 +153,21 @@ export function capabilitiesText(capabilities: MedusaCapabilities) {
 /** Diferencia (objetivo − actual) para la tabla de «Comparar stock». */
 export function stockDelta(row: Pick<MedusaStockPreviewRow, 'currentStocked' | 'targetStocked'>) {
   return row.targetStocked - (row.currentStocked ?? 0);
+}
+
+/**
+ * Almacén al cambiar la clave o volver a conectar: se conserva el de la
+ * tienda si sigue existiendo; si no había (o ya no existe) hay que elegir uno,
+ * salvo que la tienda tenga uno solo.
+ */
+export function changeKeyLocation(
+  current: string | null,
+  locations: MedusaLocation[] | null,
+  picked: string | null,
+): { needsLocation: boolean; selectedLocation: string | null } {
+  if (!locations) return { needsLocation: false, selectedLocation: current };
+  const needsLocation = !current || !locations.some((location) => location.id === current);
+  if (!needsLocation) return { needsLocation, selectedLocation: current };
+  if (picked && locations.some((location) => location.id === picked)) return { needsLocation, selectedLocation: picked };
+  return { needsLocation, selectedLocation: locations.length === 1 ? locations[0].id : null };
 }

@@ -5,6 +5,7 @@ import api from '@/lib/api';
 import { cn } from '@/lib/utils';
 import {
   capabilitiesText,
+  changeKeyLocation,
   deliveryErrorText,
   ISSUANCE_LABEL,
   stockDelta,
@@ -163,18 +164,32 @@ function AddStoreForm({ companyId, onDone }: { companyId: number; onDone: () => 
   );
 }
 
+/**
+ * Cambiar clave / volver a conectar. Primero prueba la clave: si la tienda no
+ * tenía almacén (o el suyo ya no existe) y ahora tiene varios, hay que elegir.
+ */
 function ChangeKeyForm({ companyId, store, onDone }: { companyId: number; store: MedusaStore; onDone: () => void }) {
   const queryClient = useQueryClient();
   const [backendUrl, setBackendUrl] = useState(store.backendUrl);
   const [apiKey, setApiKey] = useState('');
+  const [locationId, setLocationId] = useState<string | null>(null);
+  const probe = useMutation({
+    mutationFn: () => api.testMedusaCredentials(companyId, { backendUrl: backendUrl.trim(), apiKey: apiKey.trim() }),
+  });
+  const result: MedusaProbe | undefined = probe.data;
+  const { needsLocation, selectedLocation } = changeKeyLocation(store.stockLocationId, result?.locations ?? null, locationId);
   const save = useMutation({
     // Desconectada: se vuelve a conectar con la misma configuración.
     mutationFn: () => (store.active
-      ? api.updateMedusaStore(companyId, store.id, { apiKey: apiKey.trim(), backendUrl: backendUrl.trim() })
+      ? api.updateMedusaStore(companyId, store.id, {
+          apiKey: apiKey.trim(),
+          backendUrl: backendUrl.trim(),
+          ...(needsLocation && selectedLocation ? { stockLocationId: selectedLocation } : {}),
+        })
       : api.connectMedusaStore(companyId, {
           backendUrl: backendUrl.trim(),
           apiKey: apiKey.trim(),
-          stockLocationId: store.stockLocationId,
+          stockLocationId: selectedLocation,
           issuanceMode: store.issuanceMode,
           creditNoteOnCancel: store.creditNoteOnCancel,
         })),
@@ -183,24 +198,48 @@ function ChangeKeyForm({ companyId, store, onDone }: { companyId: number; store:
       onDone();
     },
   });
+  const credentialsChanged = (setter: (value: string) => void) => (value: string) => {
+    setter(value);
+    if (probe.data || probe.error) probe.reset();
+    setLocationId(null);
+  };
+  const missingLocation = needsLocation && (result?.locations.length ?? 0) > 1 && !selectedLocation;
   return (
     <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-[1fr_1fr_auto] md:items-end">
       <label className="text-sm">
         <FieldLabel>URL del backend</FieldLabel>
-        <Input value={backendUrl} inputMode="url" onChange={(event) => setBackendUrl(event.target.value)} />
+        <Input value={backendUrl} inputMode="url" onChange={(event) => credentialsChanged(setBackendUrl)(event.target.value)} />
       </label>
       <label className="text-sm">
         <FieldLabel>Clave secreta nueva</FieldLabel>
-        <Input type="password" autoComplete="off" value={apiKey} placeholder="sk_…" onChange={(event) => setApiKey(event.target.value)} />
+        <Input type="password" autoComplete="off" value={apiKey} placeholder="sk_…" onChange={(event) => credentialsChanged(setApiKey)(event.target.value)} />
       </label>
       <div className="flex gap-2">
-        <Button type="button" disabled={!apiKey.trim() || !backendUrl.trim() || save.isPending} onClick={() => save.mutate()}>
-          {save.isPending && <Loader2 className="size-4 animate-spin" />}
-          {store.active ? 'Guardar' : 'Conectar'}
-        </Button>
+        {result ? (
+          <Button type="button" disabled={save.isPending || missingLocation} onClick={() => save.mutate()}>
+            {save.isPending && <Loader2 className="size-4 animate-spin" />}
+            {store.active ? 'Guardar' : 'Conectar'}
+          </Button>
+        ) : (
+          <Button type="button" disabled={!apiKey.trim() || !backendUrl.trim() || probe.isPending} onClick={() => probe.mutate()}>
+            {probe.isPending && <Loader2 className="size-4 animate-spin" />}
+            Probar
+          </Button>
+        )}
         <Button type="button" variant="ghost" disabled={save.isPending} onClick={onDone}>Cancelar</Button>
       </div>
-      {save.error && <p className="text-xs text-destructive md:col-span-3">{errorText(save.error)}</p>}
+      {result && needsLocation && result.locations.length > 0 && (
+        <label className="text-sm md:col-span-2">
+          <FieldLabel>Almacén del que sale el stock</FieldLabel>
+          <Select value={selectedLocation ?? ''} onValueChange={setLocationId}>
+            <SelectTrigger className="w-full"><SelectValue placeholder="Elige un almacén" /></SelectTrigger>
+            <SelectContent>
+              {result.locations.map((location) => <SelectItem key={location.id} value={location.id}>{location.name}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </label>
+      )}
+      {(probe.error || save.error) && <p className="text-xs text-destructive md:col-span-3">{errorText(probe.error || save.error)}</p>}
     </div>
   );
 }
