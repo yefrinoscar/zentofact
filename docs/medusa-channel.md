@@ -2,44 +2,56 @@
 
 Una tienda Medusa (v2) es un canal de Zentofact, igual que Falabella, Ripley o Mercado Libre. La tienda no lleva código de Zentofact: Zentofact usa el Admin API nativo de Medusa con una clave API secreta y, si la tienda la expone, la API de documentos de pedido (`docs/order-documents-api-v1.md`). Todo se configura desde la UI; no hay variables de entorno.
 
-## Conectar una tienda
+## Requisitos de la tienda
 
-1. En la tienda (admin de Medusa): **Configuraciones → Claves API Secretas → Crear**, con el nombre «Zentofact». Copia la clave (`sk_…`); Medusa la muestra una sola vez.
-2. En Zentofact: **Empresas → empresa → Canales → Tiendas Medusa → Agregar tienda**.
-   - Escribe la URL del backend de Medusa (por ejemplo `https://app.mi-tienda.pe`) y pega la clave.
-   - **Probar** valida la clave con `GET /admin/stores`, `GET /admin/stock-locations` y `GET /admin/integrations/capabilities`. Muestra el nombre de la tienda, sus almacenes y lo que Zentofact le enviará.
-   - Elige el almacén del que sale el stock y el modo de emisión (a pedido / siempre) y pulsa **Guardar tienda**.
-3. La tienda queda conectada con el stock **en pausa**. Revisa **Comparar stock** y, si las cifras cuadran, activa **Enviar stock**.
-4. La lectura de pedidos de todas las tiendas Medusa se enciende o apaga en **Configuración del sistema → Lectura de pedidos de Tiendas Medusa** (flag `medusa_sync`).
-
-Una empresa puede conectar varias tiendas. Requisitos de la tienda:
-
-- El flag RBAC de Medusa (`MEDUSA_FF_RBAC`) apagado: con RBAC, las claves secretas reciben 403.
+- Medusa v2 con el flag RBAC (`MEDUSA_FF_RBAC`) apagado: con RBAC, las claves secretas reciben 403.
 - `payment_status = captured` debe significar pago aprobado. Zentofact solo ingiere pedidos `captured` o `partially_refunded` que no sean borrador.
-- Para mostrar su propio número de pedido, la tienda lo guarda en `order.custom_display_id`. Si no, Zentofact usa `#display_id`.
+- Número de pedido propio: la tienda lo guarda en `order.custom_display_id`. Si no, Zentofact usa `#display_id`.
+- Documentos de pedido y confirmación: opcionales. Zentofact los usa solo si la tienda los anuncia en `GET /admin/integrations/capabilities` (`orderDocuments`, `orderConfirm`).
+
+## Clave API
+
+- Se crea en el admin de Medusa: **Configuraciones → Claves API Secretas → Crear**, con el nombre «Zentofact». Medusa muestra la clave (`sk_…`) una sola vez.
+- Se guarda cifrada (AES-256-GCM, `integration/crypto.js`) y nunca vuelve al navegador: solo se muestra `sk_…abcd`. El header `Authorization` nunca va a los logs.
+- Da acceso de administrador a toda la tienda (Medusa no tiene alcances). Si se filtra, se revoca en la tienda y se pega una nueva con **⋯ → Cambiar clave**.
+
+## URL del backend
+
+- Es la URL del backend de Medusa, por ejemplo `https://app.mi-tienda.pe`.
+- Debe ser `https` a un host público; en producción además se resuelve el DNS y se rechazan IPs internas (`integration/url-guard.js`). Las llamadas no siguen redirecciones.
+- Para cambiarla hay que volver a pegar la clave.
+
+## Alta de la tienda
+
+- Se agrega en **Empresas → empresa → Canales → Tiendas Medusa → Agregar tienda**, con la URL del backend y la clave. Una empresa puede conectar varias tiendas.
+- **Probar** valida la clave con `GET /admin/stores`, `GET /admin/stock-locations` y `GET /admin/integrations/capabilities`, y muestra el nombre de la tienda, sus almacenes y lo que Zentofact le enviará.
+- Al guardar se elige el almacén del que sale el stock y el modo de emisión.
+- Una tienda nueva queda con el stock **en pausa**.
+
+## Opciones de cada tienda
 
 En la fila de cada tienda:
 
 - **Emisión de comprobantes**: a pedido (el operador emite desde Pedidos) o siempre (al recibir un pedido pagado).
 - **Nota de crédito automática**: si la tienda cancela un pedido con comprobante aceptado, Zentofact emite la nota de crédito 01. Apagado, la emite el operador.
-- **Enviar stock**: espejo del stock de Zentofact hacia el almacén elegido.
+- **Enviar stock**: espejo del stock de Zentofact hacia el almacén elegido. Conviene activarlo después de revisar **Comparar stock**.
 - **Comparar stock**: diferencias entre la tienda y lo que Zentofact enviaría, sin escribir nada.
 - **Probar**: vuelve a validar la clave y refresca el nombre y las capacidades.
-- **⋯ → Cambiar clave**: pega una clave nueva. Para cambiar la URL del backend hay que volver a pegar la clave.
+- **⋯ → Cambiar clave**: pega una clave nueva (y, con ella, una URL nueva).
 - **⋯ → Desconectar**: la cuenta queda inactiva. No entran pedidos y lo pendiente espera sin gastar reintentos; **Volver a conectar** lo retoma.
 
-La clave se guarda cifrada (AES-256-GCM, `integration/crypto.js`) y nunca vuelve al navegador: solo se muestra `sk_…abcd`. El header `Authorization` nunca va a los logs. La URL debe ser `https` a un host público; en producción además se resuelve el DNS y se rechazan IPs internas (`integration/url-guard.js`). Las llamadas no siguen redirecciones.
+## Configuración global
 
-## Cómo funciona
+La lectura de pedidos de todas las tiendas Medusa se enciende o apaga en **Configuración del sistema → Lectura de pedidos de Tiendas Medusa** (flag `medusa_sync`). No hay variables de entorno.
 
-### Modelo
+## Modelo
 
 - Cada tienda es una cuenta del canal `external` (`order_channel_accounts`) con `settings.source = 'medusa'` y `settings.integration = true`, más `backendUrl`, `storeName`, `stockSync` (`paused` | `on`), `stockLocationId`, `capabilities`, `issuanceMode`, `creditNoteOnCancel` y `keyHint`. `external_account_id` = `medusa:<host><ruta>`.
 - La conexión vive en `integration_endpoints`: `url` = URL del backend, `secret_encrypted` = clave cifrada, `transport = 'medusa'`. Así el outbox existente (`integration_events` → `integration_deliveries`) alimenta la tienda.
 - Estado de lectura y stock por tienda: `medusa_sync_state`. SKUs con stock por enviar: `medusa_stock_changes`.
 - En Bandeja, Pedidos y Cancelados el canal se muestra como «Tienda Medusa · {tienda}».
 
-### Pedidos (Medusa → Zentofact), `medusa/poller.js`
+## Pedidos (Medusa → Zentofact), `medusa/poller.js`
 
 - Cada 60 s: `GET /admin/orders?updated_at[$gte]=<cursor − 10 min>&order=updated_at`, por páginas de 50 con paginación por clave (cada página pide `updated_at ≥ último leído` y salta los ya vistos con ese mismo `updated_at`), hasta 40 páginas por vuelta; lo que no entra sigue en la próxima desde el cursor. El cursor no pasa de un pedido que falló (de los últimos 3 días): se vuelve a leer.
 - Cada 15 min: barrido por `created_at` de los últimos 3 días, del más nuevo al más viejo (`order=-created_at`), porque capturar el pago no cambia `updated_at`.
@@ -55,7 +67,7 @@ La clave se guarda cifrada (AES-256-GCM, `integration/crypto.js`) y nunca vuelve
 - Reembolso total sin cancelar el pedido en la tienda: Zentofact no lo cancela solo. Deja el pago en `refunded`, registra `order.medusa_refunded` y marca el pedido para el aviso «Tiendas Medusa requieren atención»; el operador decide.
 - Desde Zentofact no se cancela un pedido de una Tienda Medusa: «Cancela y reembolsa en la tienda». La cancelación llega con la siguiente lectura.
 
-### Despacho y comprobantes (Zentofact → Medusa), `medusa/push.js`
+## Despacho y comprobantes (Zentofact → Medusa), `medusa/push.js`
 
 Las entregas del outbox con `transport = 'medusa'` no son webhooks: llaman al Admin API. Cada entrega lee el estado actual del pedido en Zentofact y en Medusa y hace solo lo que falta, así repetir una entrega es seguro y el orden no importa:
 
@@ -80,7 +92,7 @@ Una nota de crédito aceptada (total o parcial) se sube como documento propio co
 
 Errores: red, timeout, 5xx, 408, 409 y 429 se reintentan con el calendario de webhooks (5 s … 24 h). Un 400/404/422 marca la entrega `failed` con el mensaje de Medusa. Un 401/403 desactiva el endpoint («Clave rechazada»); **Cambiar clave** lo reactiva y reenvía lo detenido de los últimos 7 días. Las entregas fallidas y las claves rechazadas generan el aviso «Tiendas Medusa requieren atención» y se ven en la fila de la tienda.
 
-### Stock (Zentofact → Medusa), `medusa/stock.js`
+## Stock (Zentofact → Medusa), `medusa/stock.js`
 
 Solo con **Enviar stock** activo, en el almacén elegido:
 
@@ -106,6 +118,5 @@ Todas exigen el permiso `companies`:
 
 ## Riesgos conocidos
 
-- La clave secreta da acceso de administrador a toda la tienda (Medusa no tiene alcances). Revócala en la tienda si se filtra.
 - Latencia: un pedido pagado llega a la Bandeja en 1–2 min, o hasta 15 min si el pago se capturó después de crear el pedido.
 - El despacho hecho a mano en la tienda no se bloquea; solo se avisa.
