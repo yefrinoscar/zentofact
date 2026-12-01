@@ -167,7 +167,7 @@ test('cliente: Basic con la clave, sin redirecciones y errores tipados', async (
   const seen = [];
   const fetchImpl = async (url, init) => {
     seen.push({ url, init });
-    if (url.includes('/admin/erp/capabilities')) return new Response(JSON.stringify({ message: 'nope' }), { status: 404 });
+    if (url.includes('/admin/integrations/capabilities')) return new Response(JSON.stringify({ message: 'nope' }), { status: 404 });
     if (url.includes('/admin/orders/bad')) return new Response(JSON.stringify({ type: 'invalid_data', message: 'No stock reservation found' }), { status: 400 });
     if (url.includes('/admin/orders/down')) return new Response('', { status: 503 });
     if (url.includes('/admin/orders/moved')) return new Response('', { status: 302, headers: { location: 'https://evil.example' } });
