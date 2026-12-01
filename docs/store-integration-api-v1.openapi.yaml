@@ -435,6 +435,7 @@ components:
             trackingUrl: { type: [string, 'null'] }
             documentId: { type: string }
             creditNoteId: { type: string }
+            affects: { type: [string, 'null'], description: 'document.accepted de una nota de crédito: id del comprobante que modifica.' }
             kind: { type: string }
             number: { type: string }
             reason: { type: [string, 'null'] }

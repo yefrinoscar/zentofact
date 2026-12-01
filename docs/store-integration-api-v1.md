@@ -1,6 +1,6 @@
-# Zentofact Store Integration API v1 — contract (shared by Zentofact and Limbo)
+# Zentofact Store Integration API v1 ("API propia") — contract
 
-Both sides MUST implement exactly this. Copy this file into each repo as `docs/store-integration-api-v1.md`.
+Contract for a hand-built store that pushes its orders to Zentofact and receives signed webhooks. It has no UI in Zentofact: accounts are provisioned with the CLI (below). Medusa stores do not use this API; they connect from **Empresas → Canales → Tiendas Medusa** with their Admin API key (see `docs/medusa-channel.md`). A store that implements this API MUST implement exactly this contract.
 
 ## Conventions
 - Base: `{ZENTOFACT_API_URL}/api/v1`. JSON, UTF-8. Money = number in PEN with 2 decimals, IGV included. Dates = ISO-8601 UTC.
@@ -89,35 +89,18 @@ Body `{ "reason": "customer_request" | "payment_issue" | "out_of_stock" | "other
 | order.delivered | Bandeja "Entregado"/"Recogido" | — |
 | order.cancelled | cancel accepted | — |
 | document.issued | boleta/factura created and sent (not yet accepted) | documentId, kind, number |
-| document.accepted | SUNAT accepted | documentId, kind, number |
+| document.accepted | SUNAT accepted a boleta, factura or credit note (total or partial) | documentId, kind, number; `affects` for a credit note |
 | document.rejected | SUNAT rejected (operator must act) | documentId, kind, number, reason |
 | document.voided | credit note accepted for a document | documentId, creditNoteId, number |
 | inventory.updated | available changed for a SKU | sku, available |
-| integration.ping | "Probar webhook" in Zentofact's admin | accountId (no externalId). Receivers respond 2xx and may ignore it. |
+| integration.ping | manual test from Zentofact | accountId (no externalId). Receivers respond 2xx and may ignore it. |
 
-Send each boleta or factura once SUNAT accepts it (`document.accepted`). The PDF endpoint returns `409 document_not_accepted` until the document is accepted. A credit note only voids the original document when SUNAT accepts a cancellation note (reason `01`).
+Send each boleta, factura or credit note once SUNAT accepts it (`document.accepted`; `kind` tells them apart, and a credit note carries `affects`, the id of the document it modifies). Receivers that only handle boletas and facturas must ignore `document.accepted` with `kind: "credit_note"`. The PDF endpoint returns `409 document_not_accepted` until the document is accepted. A credit note only voids the original document when SUNAT accepts a cancellation note (reason `01`); then `document.voided` follows.
 
-## Connecting a store (Zentofact admin)
-In Zentofact open **Empresas → company → Canales → Tienda web**. Enter the store's webhook URL and the issuance mode, then press "Conectar tienda". Zentofact creates the `external` channel account, an API key with all scopes and the webhook endpoint. Any company can connect its own store this way; the store only needs to implement this contract.
+## Connecting a store
+There is no admin screen for this API. Provision the account, its API key and its webhook endpoint with the CLI. Webhook URL rules: on a `live` server (production), the URL must use `https` and point to a public host; `localhost`, `*.localhost`, `*.local`, `*.internal` and IP literals in loopback, private, CGNAT, link-local, unique-local or IPv4-mapped ranges are rejected (`integration/url-guard.js`). On a `test` server, `http://localhost`, `http://127.0.0.1` and `http://[::1]` are also accepted.
 
-Zentofact shows a **connection code** once:
-
-```
-zfconn_v1_<base64url, no padding, of UTF-8 JSON>
-{ "v": 1,
-  "apiUrl": "https://api.example.com",       // base URL, no trailing slash, no /api/v1
-  "apiKey": "zf_live_<keyId>_<secret>",
-  "webhookSecret": "whsec_<base64>",
-  "account": { "id": 12, "name": "Tienda web · LIMBO" } }
-```
-
-`apiUrl` is the "URL del API para la tienda" saved at the bottom of the same screen when set, else `https://${RAILWAY_PUBLIC_DOMAIN}` of the API service (set automatically by Railway), else the request origin. No environment variable configures it. The saved URL is global for the Zentofact installation (every company uses the same API); only an administrator can change it, with "Editar", and "Usar la automática" clears it. Zentofact accepts only an absolute `https` URL to a public host (on a `test` server also `http://localhost` and `http://127.0.0.1`), without user, password, query or fragment, stores it without a trailing slash or `/api/v1`, and before saving checks that `<url>/health` answers `200` with `"service": "zentofact-api"`. Codes already generated keep the URL they carry; after changing it, generate a new code. The store pastes the code in its admin, checks it with `GET /policy` and stores it encrypted. Whitespace inside the code is ignored.
-
-Webhook URL rules: on a `live` server (production), the URL must use `https` and point to a public host. Zentofact rejects `localhost`, `*.localhost`, `*.local`, `*.internal` (including `*.railway.internal`), and IP literals in loopback, private, CGNAT, link-local, unique-local or IPv4-mapped ranges (IPv4 and IPv6). On a `test` server, `http://localhost`, `http://127.0.0.1`, `http://[::1]` and private hosts are also accepted for local testing. Zentofact checks the hostname as written and does not resolve DNS.
-
-From the same screen the operator can change the webhook URL (the secret stays), the issuance mode and the credit note policy. The operator can also switch the integration off, send `integration.ping`, or generate a new code. While the integration is off, the API answers 401, `integration.ping` is refused and queued webhooks are held without using retry attempts; they resume when the integration is switched back on. If a `410` disabled the webhook, "Reactivar webhook" re-enables it with the same URL. Generating a new code revokes the previous keys and replaces the webhook secret. Webhooks still queued for the old endpoint move to the new one and are signed with the new secret.
-
-### CLI (alternative)
+### CLI
 `npm run integration:provision -- --account <channelAccountId> --webhook-url <url>` creates the key and the endpoint secret, each printed once. A store can also take them as env `ZENTOFACT_API_URL`, `ZENTOFACT_API_KEY` and `ZENTOFACT_WEBHOOK_SECRET`.
 
 Change the issuance mode on an existing account while keeping its API key and webhook secret:
