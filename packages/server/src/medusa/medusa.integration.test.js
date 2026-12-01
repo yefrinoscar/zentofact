@@ -163,7 +163,10 @@ function createFakeMedusa() {
       if (!order) return send(res, 404, { type: 'not_found', message: 'Order not found' });
       const rest = match[2] || '';
       if (req.method === 'GET' && !rest) return ok({ order: projectOrder(order, fieldsParam, DETAIL_EXTRA) });
-      if (req.method === 'POST' && rest === '/confirm') return ok({ order: { id: order.id } });
+      if (req.method === 'POST' && rest === '/confirm') {
+        order.metadata = { ...(order.metadata || {}), confirmed_at: order.metadata?.confirmed_at || new Date().toISOString() };
+        return ok({ order: { id: order.id } });
+      }
       if (req.method === 'POST' && rest === '/fulfillments') {
         // Validaciones de createOrderFulfillmentWorkflow (Medusa 2.21).
         if (order.status === 'canceled') return send(res, 400, { type: 'invalid_data', message: `Order with id ${order.id} has been canceled.` });

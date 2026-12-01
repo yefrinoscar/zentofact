@@ -371,3 +371,18 @@ test('stock: fórmula con reservas ajenas y de pedidos ya ingeridos', () => {
     update: [{ inventory_item_id: 'iitem_1', location_id: 'sloc_1', stocked_quantity: 8 }],
   });
 });
+
+test('convergencia: confirma en la tienda antes de despachar si aún no está confirmado', async () => {
+  const order = { id: 'order_03', status: 'pending', items: structuredClone(items), fulfillments: [], metadata: {} };
+  const { client, calls } = fakeMedusa(order);
+  client.confirmOrder = async () => {
+    calls.push(['confirm']);
+    order.metadata.confirmed_at = '2026-11-30T00:00:00Z';
+  };
+  const row = { external_order_id: 'order_03', order_status: 'confirmed', fulfillment_status: 'ready_to_ship', shipping: { type: 'envio' }, metadata: {} };
+  assert.deepEqual((await convergeFulfillment(client, row, { confirm: true })).done, ['confirm', 'fulfill']);
+  assert.deepEqual(calls.map((call) => call[0]), ['confirm', 'fulfill']);
+  // Ya confirmado: no se vuelve a llamar.
+  await convergeFulfillment(client, { ...row, order_status: 'completed', fulfillment_status: 'delivered' }, { confirm: true });
+  assert.equal(calls.filter((call) => call[0] === 'confirm').length, 1);
+});

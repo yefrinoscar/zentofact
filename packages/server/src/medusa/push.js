@@ -36,6 +36,7 @@ export const CONVERGE_ORDER_FIELDS = [
   'fulfillments.canceled_at',
   'fulfillments.items.line_item_id',
   'fulfillments.items.quantity',
+  'metadata',
 ].join(',');
 
 // order.sync: convergencia pedida al reconectar la tienda (no la emite el trigger).
@@ -183,7 +184,7 @@ async function shippingProfiles(client, order, cache) {
 }
 
 /** Converge el despacho del pedido. Devuelve las acciones ejecutadas. */
-export async function convergeFulfillment(client, row) {
+export async function convergeFulfillment(client, row, { confirm = false } = {}) {
   const target = ZENTOFACT_FULFILLMENT_RANK[row.fulfillment_status];
   if (row.order_status === 'cancelled' || !(target >= 2)) return { done: [], note: 'sin despacho que enviar' };
   const pickup = isPickupOrder(row);
@@ -193,6 +194,13 @@ export async function convergeFulfillment(client, row) {
   for (let pass = 0; pass < MAX_PASSES; pass += 1) {
     const order = await client.getOrder(row.external_order_id, CONVERGE_ORDER_FIELDS);
     if (order?.status === 'canceled') return { done, note: 'pedido cancelado en la tienda' };
+    // order.confirmed y order.ready pueden entregarse en cualquier orden (réplicas,
+    // reintentos): se confirma antes de despachar para que el correo de
+    // confirmación salga primero.
+    if (confirm && pass === 0 && !order?.metadata?.confirmed_at) {
+      await client.confirmOrder(row.external_order_id);
+      done.push('confirm');
+    }
     const profileByOption = await shippingProfiles(client, order, profiles);
     const actions = planConvergence(order, { target, pickup, labels, profileByOption });
     if (!actions.length) return { done };
@@ -297,10 +305,12 @@ export async function runMedusaDelivery(pool, event, endpoint, deps = {}) {
       if (type === 'order.confirmed') {
         if (!settings.capabilities.orderConfirm) return { note: NOTE_NO_CONFIRM };
         if (row.order_status === 'cancelled' || row.fulfillment_status === 'cancelled') return { note: 'pedido cancelado' };
+        const current = await client.getOrder(row.external_order_id, 'id,metadata');
+        if (current?.metadata?.confirmed_at) return { done: [], note: 'ya confirmado en la tienda' };
         await client.confirmOrder(row.external_order_id);
         return { done: ['confirm'] };
       }
-      const result = await convergeFulfillment(client, row);
+      const result = await convergeFulfillment(client, row, { confirm: settings.capabilities.orderConfirm });
       if (result.done.includes('fulfill')) await requeueOrderStock(pool, row);
       return result;
     });
