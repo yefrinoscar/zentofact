@@ -41,15 +41,18 @@ La clave se guarda cifrada (AES-256-GCM, `integration/crypto.js`) y nunca vuelve
 
 ### Pedidos (Medusa → Zentofact), `medusa/poller.js`
 
-- Cada 60 s: `GET /admin/orders?updated_at[$gte]=<cursor − 10 min>&order=updated_at`, por páginas de 50.
-- Cada 15 min: barrido por `created_at` de los últimos 3 días, porque capturar el pago no cambia `updated_at`.
+- Cada 60 s: `GET /admin/orders?updated_at[$gte]=<cursor − 10 min>&order=updated_at`, por páginas de 50 con paginación por clave (cada página pide `updated_at ≥ último leído` y salta los ya vistos con ese mismo `updated_at`), hasta 40 páginas por vuelta; lo que no entra sigue en la próxima desde el cursor. El cursor no pasa de un pedido que falló (de los últimos 3 días): se vuelve a leer.
+- Cada 15 min: barrido por `created_at` de los últimos 3 días, del más nuevo al más viejo (`order=-created_at`), porque capturar el pago no cambia `updated_at`.
+- El remote query de Medusa solo devuelve los campos pedidos: la cantidad de un ítem se pide como `items.detail.quantity` (`items.quantity` sola vuelve vacía).
 - Lock por tienda (`pg_try_advisory_lock`): nunca hay dos lecturas de la misma tienda a la vez.
 - El pedido se convierte al cuerpo del contrato de tienda (`medusa/payload.js`) y entra por `upsertStoreOrder`, como un pedido de la API propia. Esto conserva el despacho de Zentofact, la huella fiscal (no se cambian ítems ni montos con comprobante emitido) y la reserva de stock.
-  - Totales de línea redondeados a 2 decimales; la diferencia de redondeo va a la última línea para que Σ líneas + envío = total. Las líneas con total 0 (regalos) no entran.
+  - Totales de línea redondeados a 2 decimales; la diferencia de redondeo va a la línea positiva más grande para que Σ líneas + envío = total.
+  - Las líneas con total 0 (regalos, 100 % de descuento) entran al pedido: reservan y descuentan stock como cualquier línea. No van al comprobante (no se emiten como operación gratuita) ni cuentan en la huella fiscal. Solo las Tiendas Medusa pueden mandar líneas en 0; la API propia sigue exigiendo `total > 0`.
   - Recojo en tienda: la opción de envío pertenece a un fulfillment set `pickup` (`GET /admin/shipping-options/:id`, cacheado por tienda).
   - Zona: Lima Metropolitana y Callao son `lima`; el resto, `provincia`.
 - **Zentofact nunca toma el despacho de Medusa.** El `fulfillment_status` de Medusa va a `provider_status`. Si la tienda va más adelantada que Zentofact (alguien despachó desde el admin de Medusa), el pedido se marca (`metadata.medusaManualFulfillment`) y aparece un aviso «Tiendas Medusa requieren atención».
-- Pedido cancelado en la tienda: se cancela en Zentofact (`cancelStoreOrder`), libera el stock y, con nota de crédito automática y comprobante aceptado, encola la nota de crédito. Si el pedido ya salió del almacén, no se libera nada y se avisa al operador.
+- Pedido cancelado en la tienda: se cancela en Zentofact (`cancelStoreOrder`), libera el stock y, con nota de crédito automática y comprobante aceptado, encola la nota de crédito. Si el pedido ya salió del almacén, no se libera nada y se avisa al operador. Si la tienda lo reembolsó (`payment_status = refunded`), el pago queda `refunded` en Zentofact.
+- Reembolso total sin cancelar el pedido en la tienda: Zentofact no lo cancela solo. Deja el pago en `refunded`, registra `order.medusa_refunded` y marca el pedido para el aviso «Tiendas Medusa requieren atención»; el operador decide.
 - Desde Zentofact no se cancela un pedido de una Tienda Medusa: «Cancela y reembolsa en la tienda». La cancelación llega con la siguiente lectura.
 
 ### Despacho y comprobantes (Zentofact → Medusa), `medusa/push.js`
@@ -59,13 +62,21 @@ Las entregas del outbox con `transport = 'medusa'` no son webhooks: llaman al Ad
 | Evento | En la tienda |
 |---|---|
 | `order.confirmed` | `POST /admin/orders/:id/confirm`, solo si la tienda anuncia `orderConfirm` |
-| `order.ready` | `POST /admin/orders/:id/fulfillments` con los ítems pendientes, sin `location_id` |
+| `order.ready` | `POST /admin/orders/:id/fulfillments` con los ítems pendientes, sin `location_id`; uno por grupo (ver abajo) |
 | `order.shipped` | `POST …/fulfillments/:fid/shipments`; con `labels` solo si hay guía: `{tracking_number, tracking_url: url o '#', label_url: '#'}` |
 | `order.delivered` | `POST …/fulfillments/:fid/mark-as-delivered` (recojo: sin shipment) |
+| `order.sync` | convergencia completa (la encola Zentofact al reconectar la tienda) |
 | `document.accepted` / `document.voided` | `PUT /admin/orders/:id/documents/zentofact:<kind>:<id>` con el estado actual y el PDF, solo si la tienda anuncia `orderDocuments` |
 | `order.received`, `order.cancelled`, `inventory.updated` | nada |
 
 Una nota de crédito aceptada (total o parcial) se sube como documento propio con `affects`; el original pasa a `voided` solo cuando la nota anula (motivo 01).
+
+- Lo pendiente sale de `items.detail.quantity − items.detail.fulfilled_quantity` (por línea, así un kit no se cuenta de más). Si la tienda no devuelve esas cantidades la entrega falla en vez de darse por hecha.
+- Medusa no acepta en un mismo fulfillment ítems con y sin envío, ni ítems de otro perfil de envío que la opción usada. Zentofact arma un fulfillment por grupo (sin envío / perfil de envío) y, si el pedido tiene varios métodos de envío, manda el `shipping_option_id` cuyo perfil coincide.
+- Lock por pedido (`pg_try_advisory_lock`): si otra entrega del mismo pedido está en curso (réplica, lease vencido), la entrega se reprograma en 20 s sin gastar intentos.
+- Guía: va en el shipment (`labels`). Medusa v2 no permite agregar etiquetas a un shipment ya creado, y en Zentofact la guía se carga al marcar «Enviado» (después no se edita); un envío marcado sin guía queda sin etiqueta en la tienda.
+- Al reconectar (clave rechazada → **Cambiar clave**, o tienda desconectada → **Volver a conectar**), Zentofact crea las entregas de los eventos ocurridos mientras tanto (`integration_emit_event` solo crea entregas para endpoints activos) y encola un `order.sync` por pedido con despacho tocado en ese tiempo.
+- Si la tienda empieza a anunciar `orderDocuments` u `orderConfirm` (**Probar**, **Cambiar clave**, reconexión), se reabren las entregas que se dieron por hechas con la nota «la tienda no anuncia …».
 
 Errores: red, timeout, 5xx, 408, 409 y 429 se reintentan con el calendario de webhooks (5 s … 24 h). Un 400/404/422 marca la entrega `failed` con el mensaje de Medusa. Un 401/403 desactiva el endpoint («Clave rechazada»); **Cambiar clave** lo reactiva y reenvía lo detenido de los últimos 7 días. Las entregas fallidas y las claves rechazadas generan el aviso «Tiendas Medusa requieren atención» y se ven en la fila de la tienda.
 
@@ -77,7 +88,8 @@ Solo con **Enviar stock** activo, en el almacén elegido:
   - `R_medusa`: reservado de Medusa del ítem en el almacén.
   - `R_ajenas`: reservas (`GET /admin/reservations`) cuyo `line_item_id` no es una línea que Zentofact ya reservó o descontó (pedidos aún no pagados o no leídos, reservas manuales).
 - Incremental cada 30 s: los cambios de inventario anotan el producto en `medusa_stock_changes` (las tiendas Medusa no reciben `inventory.updated`). Se envían por lote con `POST /admin/inventory-items/location-levels/batch` (`update` si el nivel existe, `create` si no).
-- Conciliación completa cada 15 min y al activar el stock.
+- Conciliación completa cada 15 min y al activar el stock. Los listados paginan con `order=id`.
+- Carrera: si la tienda crea un fulfillment entre la lectura y la escritura de un SKU, el valor enviado puede quedar corrido. Para acotarlo, cada fulfillment que crea Zentofact vuelve a anotar los SKUs del pedido (se recalculan en la próxima vuelta de 30 s) y la conciliación de 15 min corrige el resto. Un fulfillment hecho a mano en la tienda solo lo corrige la conciliación.
 - Se cruza por SKU: `inventory_item.sku` de Medusa = `products.main_sku` de Zentofact. Ítems sin SKU, sin producto en Zentofact o con `manage_inventory=false` se ignoran.
 
 ## Rutas del API de Zentofact
