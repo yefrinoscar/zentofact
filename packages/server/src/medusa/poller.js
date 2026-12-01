@@ -96,6 +96,37 @@ async function recordProviderFulfillment(db, orderRow, medusaOrder) {
   );
 }
 
+const REFUND_STATUSES = new Set(['refunded']);
+
+/**
+ * Deja payment_status='refunded' en Zentofact cuando la tienda reembolsó todo.
+ * Con `alert` (pedido no cancelado en la tienda) marca el pedido para el aviso
+ * «Tiendas Medusa requieren atención»: el operador decide (no se cancela solo).
+ * Devuelve true si cambió algo.
+ */
+async function recordRefund(db, existing, medusaOrder, { alert }) {
+  if (!REFUND_STATUSES.has(String(medusaOrder.payment_status || ''))) return false;
+  const flagged = existing.metadata?.medusaManualFulfillment?.status === 'refunded';
+  const changed = (await db.query(
+    `update orders set payment_status='refunded',
+       metadata = case when $2::boolean
+         then metadata || jsonb_build_object('medusaManualFulfillment', jsonb_build_object('status', 'refunded', 'detectedAt', now()))
+         else metadata end,
+       updated_at=now()
+     where id=$1 and (payment_status is distinct from 'refunded' or ($2::boolean and not $3::boolean))`,
+    [existing.id, alert, flagged],
+  )).rowCount;
+  if (changed) {
+    await db.query(
+      `insert into order_events (order_id, event_type, source, idempotency_key, previous_values, new_values, payload)
+       values ($1, 'order.medusa_refunded', 'sync', $2, '{}'::jsonb, '{"paymentStatus":"refunded"}'::jsonb, $3)
+       on conflict (order_id, idempotency_key) do nothing`,
+      [existing.id, `medusa.refunded:${existing.id}`, JSON.stringify({ medusaStatus: medusaOrder.status || null })],
+    );
+  }
+  return changed > 0;
+}
+
 /**
  * Procesa un pedido de Medusa: ingiere el pagado, cancela el cancelado en la
  * tienda (libera stock y nota de crédito según la política) y registra el
@@ -108,9 +139,13 @@ export async function processMedusaOrder(db, connection, order, deps = {}) {
 
   if (order.status === 'canceled') {
     if (!existing) return 'skipped';
-    if (existing.order_status === 'cancelled' || existing.fulfillment_status === 'cancelled') return 'unchanged';
+    if (existing.order_status === 'cancelled' || existing.fulfillment_status === 'cancelled') {
+      await recordRefund(db, existing, order, { alert: false });
+      return 'unchanged';
+    }
     try {
       await cancelStoreOrder(account, order.id, { reason: 'other', note: 'Cancelado en la tienda Medusa.' }, db);
+      await recordRefund(db, existing, order, { alert: false });
     } catch (error) {
       if (error instanceof ProblemError && error.code === 'order_already_shipped') {
         // Salió del almacén y la tienda lo canceló: el stock no se libera solo.
@@ -126,7 +161,13 @@ export async function processMedusaOrder(db, connection, order, deps = {}) {
     return 'cancelled';
   }
 
-  if (!isIngestable(order)) return 'unpaid';
+  if (!isIngestable(order)) {
+    // Reembolso total sin cancelar: no se cancela solo; se registra y se avisa.
+    if (existing && REFUND_STATUSES.has(String(order.payment_status || ''))) {
+      return (await recordRefund(db, existing, order, { alert: true })) ? 'refunded' : 'unchanged';
+    }
+    return 'unpaid';
+  }
   let result = 'unchanged';
   const sameVersion = existing?.provider_updated_at && order.updated_at
     && new Date(existing.provider_updated_at).getTime() === new Date(order.updated_at).getTime();
@@ -172,6 +213,67 @@ async function saveState(db, accountId, fields) {
   );
 }
 
+/** Cursor nuevo: el mayor updated_at leído, sin pasar del primer pedido fallido. */
+export function nextCursor(current, maxUpdated, minFailed) {
+  const currentMs = current ? new Date(current).getTime() : null;
+  let next = maxUpdated ?? currentMs;
+  if (next != null && minFailed != null && minFailed < next) next = Math.max(minFailed, currentMs ?? minFailed);
+  return next == null ? null : new Date(next);
+}
+
+/**
+ * Incremental por updated_at ascendente con paginación por clave: cada página
+ * pide `updated_at >= último leído` y salta los ya vistos con ese mismo
+ * updated_at. Un pedido que cambia mientras se pagina se mueve hacia adelante
+ * y se lee después (con offset podía saltarse). Lo que no entra en MAX_PAGES
+ * sigue en la próxima vuelta desde el cursor.
+ */
+async function readIncremental(connection, window, handle) {
+  let since = window.since;
+  let skip = 0;
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const data = await connection.client.listOrders({
+      fields: ORDER_FIELDS,
+      order: 'updated_at',
+      limit: PAGE_LIMIT,
+      offset: skip,
+      updated_at: { $gte: since },
+    });
+    const orders = data.orders || [];
+    for (const order of orders) await handle(order, window);
+    if (orders.length < PAGE_LIMIT) return;
+    const last = orders.at(-1)?.updated_at;
+    if (!last) return;
+    const sameAsLast = orders.filter((order) => order.updated_at === last).length;
+    if (last === since) {
+      skip += sameAsLast;
+    } else {
+      since = last;
+      skip = sameAsLast;
+    }
+  }
+}
+
+/**
+ * Barrido por created_at, del más nuevo al más viejo: los pedidos recientes
+ * (los que importan) entran primero aunque haya más de MAX_PAGES páginas.
+ * Un pedido nuevo durante el barrido solo repite lecturas (es idempotente).
+ */
+async function readSweep(connection, window, handle) {
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const data = await connection.client.listOrders({
+      fields: ORDER_FIELDS,
+      order: '-created_at',
+      limit: PAGE_LIMIT,
+      offset: page * PAGE_LIMIT,
+      created_at: { $gte: window.since },
+    });
+    const orders = data.orders || [];
+    for (const order of orders) await handle(order, window);
+    if (orders.length < PAGE_LIMIT) return;
+  }
+}
+
 /** Una vuelta de lectura de una tienda. */
 export async function pollMedusaAccount(db, accountId, { now = new Date(), env, fetchImpl, forceSweep = false } = {}) {
   const outcome = await withAdvisoryLock(db, `medusa-poll:${accountId}`, async () => {
@@ -179,36 +281,36 @@ export async function pollMedusaAccount(db, accountId, { now = new Date(), env, 
     if (!connection) return { skipped: 'tienda no conectada' };
     const state = (await db.query('select * from medusa_sync_state where channel_account_id=$1', [accountId])).rows[0] || null;
     const windows = pollWindows(state, now, { forceSweep });
-    const counts = { read: 0, created: 0, updated: 0, cancelled: 0, unpaid: 0, errors: 0 };
+    const counts = { read: 0, created: 0, updated: 0, cancelled: 0, unpaid: 0, refunded: 0, errors: 0 };
     const errors = [];
     let maxUpdated = state?.updated_cursor ? new Date(state.updated_cursor).getTime() : null;
+    let minFailed = null;
+    const handle = async (order, window) => {
+      counts.read += 1;
+      const updatedMs = order.updated_at ? new Date(order.updated_at).getTime() : null;
+      try {
+        const result = await processMedusaOrder(db, connection, order);
+        if (result in counts) counts[result] += 1;
+        if (window.field === 'updated_at' && updatedMs != null && (maxUpdated == null || updatedMs > maxUpdated)) {
+          maxUpdated = updatedMs;
+        }
+      } catch (error) {
+        if (error instanceof MedusaApiError && (error.status === 401 || error.status === 403)) throw error;
+        counts.errors += 1;
+        errors.push(`${order.custom_display_id || `#${order.display_id ?? order.id}`}: ${describeError(error)}`);
+        // El cursor no pasa de un pedido fallido reciente: se vuelve a leer.
+        if (updatedMs != null && nowMs - updatedMs < SWEEP_LOOKBACK_MS && (minFailed == null || updatedMs < minFailed)) {
+          minFailed = updatedMs;
+        }
+      }
+    };
+    const nowMs = now.getTime();
     try {
       for (const window of windows) {
-        for (let page = 0; page < MAX_PAGES; page += 1) {
-          const data = await connection.client.listOrders({
-            fields: ORDER_FIELDS,
-            order: window.field,
-            limit: PAGE_LIMIT,
-            offset: page * PAGE_LIMIT,
-            [window.field]: { $gte: window.since },
-          });
-          const orders = data.orders || [];
-          for (const order of orders) {
-            counts.read += 1;
-            const updatedMs = order.updated_at ? new Date(order.updated_at).getTime() : null;
-            try {
-              const result = await processMedusaOrder(db, connection, order);
-              if (result in counts) counts[result] += 1;
-              if (window.field === 'updated_at' && updatedMs != null && (maxUpdated == null || updatedMs > maxUpdated)) {
-                maxUpdated = updatedMs;
-              }
-            } catch (error) {
-              if (error instanceof MedusaApiError && (error.status === 401 || error.status === 403)) throw error;
-              counts.errors += 1;
-              errors.push(`${order.custom_display_id || `#${order.display_id ?? order.id}`}: ${describeError(error)}`);
-            }
-          }
-          if (orders.length < PAGE_LIMIT) break;
+        if (window.field === 'updated_at') {
+          await readIncremental(connection, window, handle);
+        } else {
+          await readSweep(connection, window, handle);
         }
       }
     } catch (error) {
@@ -225,7 +327,7 @@ export async function pollMedusaAccount(db, accountId, { now = new Date(), env, 
     const sweep = windows.some((window) => window.field === 'created_at');
     await saveState(db, accountId, {
       last_poll_at: now,
-      updated_cursor: maxUpdated == null ? (state?.updated_cursor || null) : new Date(maxUpdated),
+      updated_cursor: nextCursor(state?.updated_cursor, maxUpdated, minFailed),
       ...(sweep ? { last_sweep_at: now } : {}),
       ...(errors.length
         ? { last_error: errors.slice(0, 3).join(' · ').slice(0, 1000), last_error_at: now }

@@ -3,7 +3,12 @@
 // ingiere upsertStoreOrder. Funciones puras. La lógica de redondeo y zona
 // viene de la integración que tenía Limbo (lib/zentofact/payload.ts).
 
-/** Campos que se piden a GET /admin/orders. */
+/**
+ * Campos que se piden a GET /admin/orders. El remote query de Medusa solo
+ * devuelve lo pedido explícitamente; `items.quantity` vive en el detalle del
+ * ítem (`items.detail.quantity`), no en la línea: pedir solo `items.quantity`
+ * devuelve ítems sin cantidad.
+ */
 export const ORDER_FIELDS = [
   'id',
   'display_id',
@@ -22,7 +27,7 @@ export const ORDER_FIELDS = [
   'items.product_title',
   'items.variant_title',
   'items.variant_sku',
-  'items.quantity',
+  'items.detail.quantity',
   'items.unit_price',
   'items.total',
   'shipping_address.first_name',
@@ -86,17 +91,27 @@ export function zoneForProvince(province) {
   return LIMA_PROVINCES.includes(value) ? 'lima' : 'provincia';
 }
 
+/** Cantidad del ítem: `quantity` (ítem formateado) o `detail.quantity`. */
+export function itemQuantity(item) {
+  return num(item?.quantity ?? item?.detail?.quantity);
+}
+
 /**
  * Totales de línea redondeados a 2 decimales y ajustados para que
- * Σ líneas + envío == total: la diferencia de redondeo va a la última línea.
+ * Σ líneas + envío == total. Las líneas en 0 (regalos) quedan en 0; la
+ * diferencia de redondeo va a la línea positiva más grande.
  */
 export function balanceLines(lineTotals, shipping, total) {
-  const lines = lineTotals.map(round2);
+  const lines = lineTotals.map((value) => Math.max(0, round2(value)));
   const ship = round2(shipping);
   const target = round2(total);
   if (lines.length) {
     const diff = round2(target - ship - lines.reduce((sum, value) => sum + value, 0));
-    if (diff !== 0) lines[lines.length - 1] = round2(lines[lines.length - 1] + diff);
+    if (diff !== 0) {
+      let index = 0;
+      for (let i = 1; i < lines.length; i += 1) if (lines[i] > lines[index]) index = i;
+      lines[index] = round2(lines[index] + diff);
+    }
   }
   return { lines, shipping: ship, total: target };
 }
@@ -132,18 +147,16 @@ export function medusaFulfillmentRank(status) {
 export const ZENTOFACT_FULFILLMENT_RANK = { pending: 0, preparing: 1, ready_to_ship: 2, shipped: 3, delivered: 4 };
 
 /**
- * Cuerpo del contrato para upsertStoreOrder. Las líneas con total 0 (regalos)
- * se omiten porque el contrato exige total > 0; siguen en Medusa y el despacho
- * las incluye igual.
+ * Cuerpo del contrato para upsertStoreOrder. Las líneas con total 0 (regalos,
+ * 100 % de descuento) entran igual (upsertStoreOrder las acepta para Tiendas
+ * Medusa): reservan y descuentan stock, pero no van al comprobante.
  */
 export function buildStoreOrderPayload(order, { pickup = false } = {}) {
   const allItems = (order.items || []).filter((item) => item?.id);
   const methods = (order.shipping_methods || []).filter(Boolean);
   const shippingRaw = methods.reduce((sum, method) => sum + num(method.total), 0);
   const balanced = balanceLines(allItems.map((item) => num(item.total)), shippingRaw, num(order.total));
-  const kept = allItems
-    .map((item, index) => ({ item, lineTotal: balanced.lines[index] }))
-    .filter(({ lineTotal }) => lineTotal > 0);
+  const kept = allItems.map((item, index) => ({ item, lineTotal: balanced.lines[index] }));
 
   const payments = (order.payment_collections || []).flatMap((collection) => collection?.payments || []).filter(Boolean);
   const payment = payments.find((entry) => entry.captured_at) || payments[0];
@@ -187,7 +200,7 @@ export function buildStoreOrderPayload(order, { pickup = false } = {}) {
           },
         },
     items: kept.map(({ item, lineTotal }) => {
-      const quantity = num(item.quantity);
+      const quantity = itemQuantity(item);
       const unitPrice = round2(num(item.unit_price));
       const variant = clean(item.variant_title);
       const title = clean(item.product_title) || clean(item.title);

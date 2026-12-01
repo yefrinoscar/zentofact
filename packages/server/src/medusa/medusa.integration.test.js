@@ -10,15 +10,104 @@ const schema = `medusa_test_${process.pid}_${Date.now()}`;
 const API_KEY = 'sk_test_0123456789abcdef';
 const PDF_BASE64 = Buffer.from('%PDF-1.4 fake').toString('base64');
 
+// ── Proyección de `fields` como el remote query de Medusa 2.21 ──
+// Solo vuelve lo pedido: `a.b` (campo), `a.*` (escalares de a), `*a` (a con
+// todo). En los ítems del pedido la cantidad vive en el detalle (OrderItem):
+// `items.quantity` sola NO trae la cantidad; sí `items.detail.quantity`,
+// `*items` o un campo de totales del pedido (que carga los ítems completos).
+const TOTAL_FIELDS = new Set(['total', 'subtotal', 'tax_total', 'discount_total', 'item_total', 'shipping_total', 'original_total']);
+
+function parseFields(list) {
+  const tree = {};
+  for (const raw of list) {
+    const field = String(raw || '').trim();
+    if (!field) continue;
+    const full = field.startsWith('*');
+    const parts = (full ? field.slice(1) : field).split('.');
+    let node = tree;
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      if (node[parts[i]] === true) node[parts[i]] = { '*': true };
+      node = node[parts[i]] ||= {};
+    }
+    const last = parts.at(-1);
+    if (full) node[last] = { '**': true };
+    else if (last === '*') node['*'] = true;
+    else if (!node[last]) node[last] = true;
+  }
+  return tree;
+}
+
+const isRelation = (value) => value !== null && typeof value === 'object';
+
+function project(value, tree) {
+  if (Array.isArray(value)) return value.map((entry) => project(entry, tree));
+  if (!isRelation(value)) return value;
+  if (tree === true || tree['**']) return structuredClone(value);
+  const out = {};
+  for (const [key, entry] of Object.entries(value)) {
+    const sub = tree[key];
+    if (sub === true) out[key] = isRelation(entry) ? project(entry, { '*': true }) : entry;
+    else if (sub && typeof sub === 'object') out[key] = entry == null ? entry : project(entry, sub);
+    else if (tree['*'] && !isRelation(entry)) out[key] = entry;
+  }
+  return out;
+}
+
+/** Ítem del pedido "formateado" con su detalle, como lo arma el módulo de pedidos. */
+function formatItems(order) {
+  const fulfilled = new Map();
+  for (const fulfillment of order.fulfillments) {
+    if (fulfillment.canceled_at) continue;
+    for (const item of fulfillment.items) {
+      const required = item.required_quantity || 1;
+      if (item.inventory_item_id && item.kit_index > 0) continue; // un kit cuenta una vez por línea
+      fulfilled.set(item.line_item_id, (fulfilled.get(item.line_item_id) || 0) + item.quantity / required);
+    }
+  }
+  return order.items.map((item) => ({
+    ...item,
+    detail: { quantity: item.quantity, fulfilled_quantity: fulfilled.get(item.id) || 0, shipped_quantity: 0, delivered_quantity: 0 },
+  }));
+}
+
+function projectOrder(order, fieldsParam, extra) {
+  if (fieldsParam == null) return { ...structuredClone(order), items: formatItems(order) };
+  const fields = [...fieldsParam.split(','), ...extra];
+  const tree = parseFields(fields);
+  const withTotals = fields.some((field) => TOTAL_FIELDS.has(field));
+  if (withTotals) tree.items = { '**': true };
+  const itemsTree = tree.items;
+  const quantityRequested = itemsTree && (itemsTree === true || itemsTree['**'] || (itemsTree.detail && (itemsTree.detail === true || itemsTree.detail['**'] || itemsTree.detail.quantity || itemsTree.detail['*'])));
+  const formatted = { ...structuredClone(order), items: formatItems(order) };
+  if (itemsTree && typeof itemsTree === 'object' && !itemsTree['**']) delete itemsTree.quantity;
+  const out = project(formatted, tree);
+  if (out.items) {
+    for (const item of out.items) {
+      if (quantityRequested) item.quantity = item.detail?.quantity ?? formatted.items.find((entry) => entry.id === item.id).quantity;
+      else delete item.quantity;
+    }
+  }
+  // Estados agregados que siempre calculan los workflows de Medusa.
+  out.payment_status = order.payment_status;
+  out.fulfillment_status = order.fulfillment_status;
+  return out;
+}
+
+const DETAIL_EXTRA = ['id', 'status', 'version', 'payment_collections.*', 'fulfillments.*'];
+const LIST_EXTRA = ['id', 'status', 'version', 'items.*', 'payment_collections.status', 'fulfillments.packed_at',
+  'fulfillments.shipped_at', 'fulfillments.delivered_at', 'fulfillments.canceled_at'];
+
 /** Tienda Medusa falsa: estado en memoria y registro de llamadas. */
 function createFakeMedusa() {
   const state = {
     key: API_KEY,
     capabilities: { orderDocuments: 1, orderConfirm: 1 },
+    locations: [{ id: 'sloc_1', name: 'Almacén Lima', address_id: null }, { id: 'sloc_2', name: 'Otro', address_id: null }],
     orders: new Map(),
     shippingOptions: {
-      so_ship: { id: 'so_ship', service_zone: { fulfillment_set: { type: 'shipping' } } },
-      so_pickup: { id: 'so_pickup', service_zone: { fulfillment_set: { type: 'pickup' } } },
+      so_ship: { id: 'so_ship', name: 'Envío', shipping_profile_id: 'sp_default', service_zone: { fulfillment_set: { type: 'shipping' } } },
+      so_big: { id: 'so_big', name: 'Carga', shipping_profile_id: 'sp_big', service_zone: { fulfillment_set: { type: 'shipping' } } },
+      so_pickup: { id: 'so_pickup', name: 'Recojo', shipping_profile_id: 'sp_default', service_zone: { fulfillment_set: { type: 'pickup' } } },
     },
     inventoryItems: [],
     reservations: [],
@@ -42,10 +131,12 @@ function createFakeMedusa() {
     const failure = state.failures.find((entry) => entry.method === req.method && entry.pattern.test(path));
     if (failure) return send(res, failure.status, failure.body);
     const ok = (data) => send(res, 200, data);
+    const fieldsParam = url.searchParams.get('fields');
+    const pick = (rows) => (fieldsParam == null ? structuredClone(rows) : project(rows, parseFields(['id', ...fieldsParam.split(',')])));
     let match;
-    if (req.method === 'GET' && path === '/admin/stores') return ok({ stores: [{ id: 'store_1', name: 'Limbo' }] });
+    if (req.method === 'GET' && path === '/admin/stores') return ok({ stores: pick([{ id: 'store_1', name: 'Limbo', default_location_id: null, metadata: {} }]) });
     if (req.method === 'GET' && path === '/admin/stock-locations') {
-      return ok({ stock_locations: [{ id: 'sloc_1', name: 'Almacén Lima' }, { id: 'sloc_2', name: 'Otro' }] });
+      return ok({ stock_locations: pick(state.locations) });
     }
     if (req.method === 'GET' && path === '/admin/erp/capabilities') {
       return state.capabilities ? ok(state.capabilities) : send(res, 404, { message: 'Not found' });
@@ -53,30 +144,72 @@ function createFakeMedusa() {
     if (req.method === 'GET' && path === '/admin/orders') {
       const offset = Number(url.searchParams.get('offset') || 0);
       const limit = Number(url.searchParams.get('limit') || 20);
-      const all = [...state.orders.values()].filter((order) => !order.is_draft_order);
-      return ok({ orders: structuredClone(all.slice(offset, offset + limit)), count: all.length, offset, limit });
+      const orderBy = url.searchParams.get('order') || 'created_at';
+      const field = orderBy.replace(/^-/, '');
+      const gte = url.searchParams.get(`${field}[$gte]`);
+      const all = [...state.orders.values()]
+        .filter((order) => !order.is_draft_order)
+        .filter((order) => !gte || new Date(order[field]).getTime() >= new Date(gte).getTime())
+        .sort((a, b) => (new Date(a[field]) - new Date(b[field])) * (orderBy.startsWith('-') ? -1 : 1) || a.id.localeCompare(b.id));
+      const page = all.slice(offset, offset + limit).map((order) => projectOrder(order, fieldsParam, LIST_EXTRA));
+      return ok({ orders: page, count: all.length, offset, limit });
     }
     if ((match = path.match(/^\/admin\/shipping-options\/([^/]+)$/)) && req.method === 'GET') {
       const option = state.shippingOptions[match[1]];
-      return option ? ok({ shipping_option: option }) : send(res, 404, { message: 'not found' });
+      return option ? ok({ shipping_option: pick(option) }) : send(res, 404, { message: 'not found' });
     }
     if ((match = path.match(/^\/admin\/orders\/([^/]+)(\/.*)?$/))) {
       const order = state.orders.get(match[1]);
       if (!order) return send(res, 404, { type: 'not_found', message: 'Order not found' });
       const rest = match[2] || '';
-      if (req.method === 'GET' && !rest) return ok({ order: structuredClone(order) });
+      if (req.method === 'GET' && !rest) return ok({ order: projectOrder(order, fieldsParam, DETAIL_EXTRA) });
       if (req.method === 'POST' && rest === '/confirm') return ok({ order: { id: order.id } });
       if (req.method === 'POST' && rest === '/fulfillments') {
+        // Validaciones de createOrderFulfillmentWorkflow (Medusa 2.21).
+        if (order.status === 'canceled') return send(res, 400, { type: 'invalid_data', message: `Order with id ${order.id} has been canceled.` });
+        const formatted = formatItems(order);
+        const lines = body.items.map((entry) => formatted.find((item) => item.id === entry.id));
+        if (lines.some((line) => !line)) return send(res, 400, { type: 'invalid_data', message: 'Items do not exist in order' });
+        const shipping = lines.map((line) => line.requires_shipping !== false);
+        if (shipping.includes(true) && shipping.includes(false)) {
+          return send(res, 400, { type: 'invalid_data', message: 'Fulfillment can only be created entirely with items with shipping or items without shipping. Split this request into 2 fulfillments.' });
+        }
+        const optionId = body.shipping_option_id ?? order.shipping_methods?.[0]?.shipping_option_id;
+        const option = state.shippingOptions[optionId];
+        for (const line of lines) {
+          const profile = line.variant?.product?.shipping_profile?.id;
+          if (line.requires_shipping !== false && profile && option?.shipping_profile_id !== profile) {
+            return send(res, 400, { type: 'invalid_data', message: `Shipping profile ${option?.shipping_profile_id} does not match the shipping profile of the order item ${line.id}` });
+          }
+        }
+        for (const entry of body.items) {
+          const line = formatted.find((item) => item.id === entry.id);
+          if (entry.quantity > line.detail.quantity - line.detail.fulfilled_quantity) {
+            return send(res, 400, { type: 'invalid_data', message: `Cannot fulfill more items than ordered for item ${line.id}` });
+          }
+        }
         state.seq += 1;
         order.fulfillments.push({
           id: `ful_${state.seq}`,
-          items: body.items.map((item) => ({ line_item_id: item.id, quantity: item.quantity })),
+          shipping_option_id: optionId,
+          packed_at: new Date().toISOString(),
+          items: body.items.flatMap((entry) => {
+            const line = order.items.find((item) => item.id === entry.id);
+            if (!line.kit?.length) return [{ line_item_id: entry.id, quantity: entry.quantity }];
+            return line.kit.map((part, index) => ({
+              line_item_id: entry.id, inventory_item_id: part.inventory_item_id, kit_index: index,
+              required_quantity: part.required_quantity, quantity: entry.quantity * part.required_quantity,
+            }));
+          }),
         });
         return ok({ order: { id: order.id } });
       }
       let ful;
       if ((ful = rest.match(/^\/fulfillments\/([^/]+)\/shipments$/)) && req.method === 'POST') {
-        order.fulfillments.find((entry) => entry.id === ful[1]).shipped_at = new Date().toISOString();
+        const fulfillment = order.fulfillments.find((entry) => entry.id === ful[1]);
+        if (fulfillment.shipped_at) return send(res, 400, { type: 'not_allowed', message: 'Shipment has already been created' });
+        fulfillment.shipped_at = new Date().toISOString();
+        fulfillment.labels = body.labels || [];
         return ok({ order: { id: order.id } });
       }
       if ((ful = rest.match(/^\/fulfillments\/([^/]+)\/mark-as-delivered$/)) && req.method === 'POST') {
@@ -101,14 +234,15 @@ function createFakeMedusa() {
       const offset = Number(url.searchParams.get('offset') || 0);
       const limit = Number(url.searchParams.get('limit') || 20);
       const items = state.inventoryItems.filter((item) => !skus.length || skus.includes(item.sku));
-      return ok({ inventory_items: structuredClone(items.slice(offset, offset + limit)) });
+      if (offset > 0 && !url.searchParams.get('order')) return send(res, 400, { message: 'fake: paginar sin order no es estable' });
+      return ok({ inventory_items: pick(items.slice(offset, offset + limit)) });
     }
     if (req.method === 'GET' && path === '/admin/reservations') {
       const ids = url.searchParams.getAll('inventory_item_id[]');
       const location = url.searchParams.get('location_id');
       const offset = Number(url.searchParams.get('offset') || 0);
       const rows = state.reservations.filter((entry) => ids.includes(entry.inventory_item_id) && entry.location_id === location);
-      return ok({ reservations: rows.slice(offset, offset + 100) });
+      return ok({ reservations: pick(rows.slice(offset, offset + 100)) });
     }
     if (req.method === 'POST' && path === '/admin/inventory-items/location-levels/batch') {
       for (const entry of [...(body.create || []), ...(body.update || [])]) {
@@ -141,7 +275,8 @@ function medusaOrder(id, displayId, overrides = {}) {
     total: 134.8,
     discount_total: 0,
     items: [
-      { id: `${id}_li1`, product_title: 'Polo', variant_title: 'Rojo', variant_sku: 'ABC-1', quantity: 2, unit_price: 59.9, total: 119.8 },
+      { id: `${id}_li1`, product_title: 'Polo', variant_title: 'Rojo', variant_sku: 'ABC-1', quantity: 2, unit_price: 59.9, total: 119.8,
+        requires_shipping: true, variant: { product: { shipping_profile: { id: 'sp_default' } } } },
     ],
     shipping_address: { first_name: 'Ana', last_name: 'Pérez', address_1: 'Av. Sol 123', city: 'Miraflores', province: 'lima-metropolitana', phone: '988888888' },
     shipping_methods: [{ name: 'Envío Lima', total: 15, shipping_option_id: 'so_ship' }],
@@ -194,7 +329,15 @@ test('PostgreSQL real: Tienda Medusa de punta a punta (conexión, pedidos, despa
       generateAcceptedFacturaPdfBase64: async () => PDF_BASE64,
       generateAcceptedCreditNotePdfBase64: async () => PDF_BASE64,
     };
-    const deliver = () => processDeliveries({ db, core: fakeCore, limit: 50 });
+    const deliver = async () => {
+      const all = [];
+      for (let round = 0; round < 20; round += 1) {
+        const batch = await processDeliveries({ db, core: fakeCore, limit: 50 });
+        all.push(...batch);
+        if (batch.length < 50) break;
+      }
+      return all;
+    };
     const callsTo = (pattern, method = 'POST') => state.calls.filter((call) => call.method === method && pattern.test(call.path));
 
     const company = (await db.query(
@@ -459,14 +602,193 @@ test('PostgreSQL real: Tienda Medusa de punta a punta (conexión, pedidos, despa
       assert.equal((await db.query('select count(*)::int as n from medusa_stock_changes')).rows[0].n, 0);
     });
 
-    await t.test('401 desactiva el endpoint; una clave nueva lo reactiva y reenvía', async () => {
+    const orderIdOf = async (externalId) => Number((await db.query(
+      'select id from orders where channel_account_id=$1 and external_order_id=$2', [accountId, externalId],
+    )).rows[0].id);
+
+    await t.test('regalo (línea en 0): entra al pedido y reserva su stock; no va al comprobante', async () => {
+      const gift = (await db.query(`insert into products (main_sku, name) values ('GIFT-1', 'Regalo') returning id`)).rows[0];
+      await db.query('insert into product_inventory (product_id, quantity_on_hand) values ($1, 5)', [gift.id]);
+      state.orders.set('order_gift', medusaOrder('order_gift', 110, {
+        total: 20.01,
+        shipping_methods: [{ name: 'Recojo', total: 0, shipping_option_id: 'so_pickup' }],
+        items: [
+          { id: 'gift_a', product_title: 'A', variant_sku: 'ABC-1', quantity: 1, unit_price: 10.005, total: 10.005, requires_shipping: true },
+          { id: 'gift_b', product_title: 'B', variant_sku: 'ABC-1-B', quantity: 1, unit_price: 10.005, total: 10.005, requires_shipping: true },
+          { id: 'gift_free', product_title: 'Regalo', variant_sku: 'GIFT-1', quantity: 1, unit_price: 0, total: 0, requires_shipping: true },
+        ],
+      }));
+      const result = await pollMedusaAccount(db, accountId);
+      assert.equal(result.errors, 0, JSON.stringify(result));
+      const giftOrderId = await orderIdOf('order_gift');
+      const lines = (await db.query('select external_item_id, total from order_items where order_id=$1 order by external_item_id', [giftOrderId])).rows;
+      assert.deepEqual(lines.map((line) => [line.external_item_id, Number(line.total) === 0]), [['gift_a', false], ['gift_b', false], ['gift_free', true]]);
+      const reserved = (await db.query('select quantity_reserved from product_inventory where product_id=$1', [gift.id])).rows[0];
+      assert.equal(Number(reserved.quantity_reserved), 1);
+      const { buildOrderDocumentInput } = await import('../order-documents.js');
+      const order = await getOrder(giftOrderId, db);
+      const built = buildOrderDocumentInput(order, {
+        kind: 'boleta', branchId: 1, serie: 'B001', client: { documentType: '1', documentNumber: '12345678', name: 'Ana' },
+      });
+      assert.equal(built.detalles.length, 2);
+      assert.equal(Math.round(built.detalles.reduce((sum, line) => sum + line.mto_bruto, 0) * 100) / 100, 20.01);
+    });
+
+    await t.test('despacho: ítems con y sin envío y de distinto perfil van en fulfillments separados', async () => {
+      state.orders.set('order_mixed', medusaOrder('order_mixed', 111, {
+        total: 50,
+        shipping_methods: [
+          { name: 'Envío', total: 15, shipping_option_id: 'so_ship' },
+          { name: 'Carga', total: 0, shipping_option_id: 'so_big' },
+        ],
+        items: [
+          { id: 'mix_std', product_title: 'Polo', variant_sku: 'ABC-1', quantity: 1, unit_price: 10, total: 10, requires_shipping: true, variant: { product: { shipping_profile: { id: 'sp_default' } } } },
+          { id: 'mix_big', product_title: 'Mueble', variant_sku: 'BIG-1', quantity: 1, unit_price: 20, total: 20, requires_shipping: true, variant: { product: { shipping_profile: { id: 'sp_big' } } } },
+          { id: 'mix_card', product_title: 'Tarjeta regalo', variant_sku: 'CARD-1', quantity: 1, unit_price: 5, total: 5, requires_shipping: false },
+        ],
+      }));
+      await pollMedusaAccount(db, accountId);
+      const mixedId = await orderIdOf('order_mixed');
+      await db.query('delete from medusa_stock_changes');
+      await markStoreOrderStep({ orderId: mixedId, step: 'ready' }, { db });
+      await deliver();
+      const bodies = callsTo(/^\/admin\/orders\/order_mixed\/fulfillments$/).map((call) => call.body);
+      assert.deepEqual(bodies, [
+        { items: [{ id: 'mix_std', quantity: 1 }], shipping_option_id: 'so_ship' },
+        { items: [{ id: 'mix_big', quantity: 1 }], shipping_option_id: 'so_big' },
+        { items: [{ id: 'mix_card', quantity: 1 }] },
+      ]);
+      assert.equal(state.orders.get('order_mixed').fulfillments.length, 3);
+      // Tras el fulfillment se vuelve a anotar el SKU para el espejo de stock.
+      const queued = (await db.query('select product_id from medusa_stock_changes where channel_account_id=$1', [accountId])).rows;
+      assert.deepEqual(queued.map((row) => Number(row.product_id)), [Number(product.id)]);
+    });
+
+    await t.test('kit: un fulfillment parcial no se toma como completo', async () => {
+      state.orders.set('order_kit', medusaOrder('order_kit', 112, {
+        total: 134.8,
+        items: [{
+          id: 'kit_li', product_title: 'Pack', variant_sku: 'KIT-1', quantity: 2, unit_price: 59.9, total: 119.8, requires_shipping: true,
+          kit: [{ inventory_item_id: 'iitem_k1', required_quantity: 1 }, { inventory_item_id: 'iitem_k2', required_quantity: 2 }],
+        }],
+      }));
+      await pollMedusaAccount(db, accountId);
+      // Alguien despachó 1 de 2 desde la tienda.
+      state.orders.get('order_kit').fulfillments.push({ id: 'ful_kit_manual', items: [
+        { line_item_id: 'kit_li', inventory_item_id: 'iitem_k1', kit_index: 0, required_quantity: 1, quantity: 1 },
+        { line_item_id: 'kit_li', inventory_item_id: 'iitem_k2', kit_index: 1, required_quantity: 2, quantity: 2 },
+      ] });
+      await markStoreOrderStep({ orderId: await orderIdOf('order_kit'), step: 'ready' }, { db });
+      await deliver();
+      assert.deepEqual(callsTo(/^\/admin\/orders\/order_kit\/fulfillments$/).map((call) => call.body), [{ items: [{ id: 'kit_li', quantity: 1 }] }]);
+    });
+
+    await t.test('lock por pedido: con otra entrega en curso se reprograma sin gastar intentos', async () => {
+      state.orders.set('order_lock', medusaOrder('order_lock', 113));
+      await pollMedusaAccount(db, accountId);
+      const lockId = await orderIdOf('order_lock');
+      const holder = await db.connect();
+      try {
+        await holder.query('select pg_advisory_lock(hashtextextended($1, 0))', [`medusa-order:${lockId}`]);
+        await markStoreOrderStep({ orderId: lockId, step: 'ready' }, { db });
+        await deliver();
+        const delivery = (await db.query(
+          `select d.status, d.attempts, d.next_attempt_at > now() as later from integration_deliveries d
+           join integration_events e on e.id=d.event_id where e.order_id=$1 and e.type='order.ready'`,
+          [lockId],
+        )).rows[0];
+        assert.deepEqual([delivery.status, delivery.attempts, delivery.later], ['pending', 0, true]);
+        assert.equal(callsTo(/^\/admin\/orders\/order_lock\/fulfillments$/).length, 0);
+      } finally {
+        await holder.query('select pg_advisory_unlock(hashtextextended($1, 0))', [`medusa-order:${lockId}`]);
+        holder.release();
+      }
+      await db.query(`update integration_deliveries set next_attempt_at=now() where status='pending'`);
+      await deliver();
+      assert.equal(callsTo(/^\/admin\/orders\/order_lock\/fulfillments$/).length, 1);
+    });
+
+    await t.test('reembolso total sin cancelar: payment_status refunded y aviso, sin cancelar', async () => {
+      state.orders.set('order_refund', medusaOrder('order_refund', 114));
+      await pollMedusaAccount(db, accountId);
+      const order = state.orders.get('order_refund');
+      order.payment_status = 'refunded';
+      order.updated_at = new Date(Date.now() + 4000).toISOString();
+      const result = await pollMedusaAccount(db, accountId);
+      assert.equal(result.refunded, 1);
+      const row = (await db.query('select order_status, payment_status, metadata from orders where id=$1', [await orderIdOf('order_refund')])).rows[0];
+      assert.equal(row.payment_status, 'refunded');
+      assert.notEqual(row.order_status, 'cancelled');
+      assert.equal(row.metadata.medusaManualFulfillment.status, 'refunded');
+      assert.equal((await pollMedusaAccount(db, accountId)).refunded, 0);
+      // El pedido cancelado antes en la tienda (y reembolsado) queda refunded.
+      const cancelled = (await db.query('select payment_status from orders where id=$1', [cancelId])).rows[0];
+      assert.equal(cancelled.payment_status, 'refunded');
+    });
+
+    await t.test('comprobantes: lo entregado sin orderDocuments se reenvía cuando la tienda anuncia la capacidad', async () => {
+      state.capabilities = { orderConfirm: 1 };
+      await accounts.testMedusaStore(db, company.id, accountId);
+      state.orders.set('order_docs_late', medusaOrder('order_docs_late', 115));
+      await pollMedusaAccount(db, accountId);
+      const docsOrderId = await orderIdOf('order_docs_late');
+      const refs = (await db.query('select branch_id, client_id from boletas where id=$1', [boletaId])).rows[0];
+      const lateBoleta = Number((await db.query(
+        `insert into boletas (company_id, branch_id, client_id, serie, correlativo, numero_completo, fecha_emision, detalles,
+           estado_sunat, mto_imp_venta, order_number)
+         values ($1, $2, $3, 'B001', '8', 'B001-8', '2026-11-30', '[]', 'ACEPTADO', '134.8', '#115') returning id`,
+        [company.id, refs.branch_id, refs.client_id],
+      )).rows[0].id);
+      await reconcileOrderDocuments(db, docsOrderId);
+      await deliver();
+      const key = `order_docs_late/zentofact:boleta:${lateBoleta}`;
+      assert.equal(state.documents.has(key), false);
+      const noted = (await db.query(
+        `select d.status, d.last_error from integration_deliveries d join integration_events e on e.id=d.event_id
+         where e.order_id=$1 and e.type='document.accepted'`,
+        [docsOrderId],
+      )).rows[0];
+      assert.deepEqual([noted.status, noted.last_error], ['delivered', 'la tienda no anuncia orderDocuments']);
+      state.capabilities = { orderDocuments: 1, orderConfirm: 1 };
+      await accounts.testMedusaStore(db, company.id, accountId);
+      await deliver();
+      assert.equal(state.documents.get(key)?.status, 'accepted');
+    });
+
+    await t.test('lectura paginada por clave: muchos pedidos con el mismo updated_at entran todos', async () => {
+      const stamp = new Date(Date.now() + 5000).toISOString();
+      const later = new Date(Date.now() + 6000).toISOString();
+      for (let i = 0; i < 110; i += 1) {
+        state.orders.set(`order_bulk_${i}`, medusaOrder(`order_bulk_${i}`, 1000 + i, {
+          updated_at: i < 60 ? stamp : later,
+          items: [{ id: `bulk_${i}_li`, product_title: 'Varios', variant_sku: 'NO-EN-ZF', quantity: 1, unit_price: 119.8, total: 119.8, requires_shipping: true }],
+        }));
+      }
+      await pollMedusaAccount(db, accountId);
+      const n = (await db.query(`select count(*)::int as n from orders where channel_account_id=$1 and external_order_id like 'order_bulk_%'`, [accountId])).rows[0].n;
+      assert.equal(n, 110);
+      const cursor = (await db.query('select updated_cursor from medusa_sync_state where channel_account_id=$1', [accountId])).rows[0].updated_cursor;
+      assert.equal(new Date(cursor).toISOString(), later);
+    });
+
+    await t.test('401 desactiva el endpoint; una clave nueva lo reactiva y reenvía (también lo ocurrido mientras)', async () => {
       state.orders.set('order_late', medusaOrder('order_late', 106));
+      state.orders.set('order_meanwhile', medusaOrder('order_meanwhile', 108));
       await pollMedusaAccount(db, accountId);
       const lateId = Number((await db.query(`select id from orders where channel_account_id=$1 and external_order_id='order_late'`, [accountId])).rows[0].id);
+      const meanwhileId = await orderIdOf('order_meanwhile');
       await deliver();
       state.key = 'sk_rotated_key_987654';
       await markStoreOrderStep({ orderId: lateId, step: 'ready' }, { db });
       await deliver();
+      // Con el endpoint desactivado, el evento nuevo no tiene entrega.
+      await markStoreOrderStep({ orderId: meanwhileId, step: 'ready' }, { db });
+      const orphan = (await db.query(
+        `select count(d.id)::int as n from integration_events e left join integration_deliveries d on d.event_id=e.id
+         where e.order_id=$1 and e.type='order.ready'`,
+        [meanwhileId],
+      )).rows[0];
+      assert.equal(orphan.n, 0);
       const endpoint = (await db.query('select active, disabled_reason from integration_endpoints where channel_account_id=$1', [accountId])).rows[0];
       assert.equal(endpoint.active, false);
       assert.match(endpoint.disabled_reason, /401/);
@@ -489,6 +811,22 @@ test('PostgreSQL real: Tienda Medusa de punta a punta (conexión, pedidos, despa
       assert.equal(store.keyHint, 'sk_…7654');
       await deliver();
       assert.equal(callsTo(/^\/admin\/orders\/order_late\/fulfillments$/).length, 1);
+      assert.equal(callsTo(/^\/admin\/orders\/order_meanwhile\/fulfillments$/).length, 1);
+    });
+
+    await t.test('volver a conectar una tienda desconectada converge los pedidos avanzados mientras tanto', async () => {
+      state.orders.set('order_offline', medusaOrder('order_offline', 109));
+      await pollMedusaAccount(db, accountId);
+      const offlineId = await orderIdOf('order_offline');
+      await deliver();
+      await accounts.disconnectMedusaStore(db, company.id, accountId);
+      await markStoreOrderStep({ orderId: offlineId, step: 'ready' }, { db });
+      await deliver();
+      assert.equal(callsTo(/^\/admin\/orders\/order_offline\/fulfillments$/).length, 0);
+      const { store } = await accounts.connectMedusaStore(db, company.id, { backendUrl, apiKey: 'sk_rotated_key_987654', stockLocationId: 'sloc_1' });
+      assert.equal(store.connected, true);
+      await deliver();
+      assert.equal(callsTo(/^\/admin\/orders\/order_offline\/fulfillments$/).length, 1);
     });
 
     await t.test('400 de la tienda marca la entrega como fallida sin reintentos', async () => {
@@ -510,6 +848,16 @@ test('PostgreSQL real: Tienda Medusa de punta a punta (conexión, pedidos, despa
       )).rows[0];
       assert.equal(delivery.status, 'failed');
       assert.match(delivery.last_error, /No stock reservation/);
+    });
+
+    await t.test('provision --webhook-url no desactiva la conexión Medusa ni mueve sus entregas', async () => {
+      const { provisionIntegration } = await import('../integration/provision.js');
+      await provisionIntegration(db, { accountId, webhookUrl: 'https://hooks.example.com/zf', env: 'test' });
+      const endpoints = (await db.query(
+        'select transport, active from integration_endpoints where channel_account_id=$1 order by id', [accountId],
+      )).rows;
+      assert.deepEqual(endpoints.map((row) => [row.transport, row.active]), [['medusa', true], ['webhook', true]]);
+      await db.query(`update integration_endpoints set active=false where channel_account_id=$1 and transport='webhook'`, [accountId]);
     });
 
     await t.test('desconectar: la cuenta queda inactiva', async () => {

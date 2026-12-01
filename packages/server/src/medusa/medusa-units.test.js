@@ -10,7 +10,7 @@ import {
   medusaOrderNumber,
   zoneForProvince,
 } from './payload.js';
-import { pollWindows, resolvePickup } from './poller.js';
+import { nextCursor, pollWindows, resolvePickup } from './poller.js';
 import { convergeFulfillment, documentBody, planConvergence, shipmentLabels } from './push.js';
 import { batchBody, buildStockRows, targetStocked } from './stock.js';
 
@@ -56,9 +56,26 @@ test('solo se ingieren pedidos pagados y que no son borrador', () => {
   assert.equal(isIngestable(medusaOrder({ status: 'canceled' })), false);
 });
 
-test('redondeo: Σ líneas + envío = total; la diferencia va a la última línea', () => {
+test('redondeo: Σ líneas + envío = total; la diferencia va a la línea positiva más grande', () => {
   assert.deepEqual(balanceLines([109.801, 19.996], 15, 144.8), { lines: [109.8, 20], shipping: 15, total: 144.8 });
-  assert.deepEqual(balanceLines([33.333, 33.333, 33.333], 0, 100), { lines: [33.33, 33.33, 33.34], shipping: 0, total: 100 });
+  assert.deepEqual(balanceLines([33.333, 33.333, 33.333], 0, 100), { lines: [33.34, 33.33, 33.33], shipping: 0, total: 100 });
+  assert.deepEqual(balanceLines([5, 40.004, 0], 0, 45.01), { lines: [5, 40.01, 0], shipping: 0, total: 45.01 });
+  // Regalo al final: la diferencia no cae en la línea en 0.
+  const balanced = balanceLines([10.005, 10.005, 0], 0, 20.01);
+  assert.equal(balanced.lines[2], 0);
+  assert.equal(Math.round(balanced.lines.reduce((sum, value) => sum + value, 0) * 100) / 100, 20.01);
+  const order = medusaOrder({
+    total: 20.01,
+    items: [
+      { id: 'li_a', product_title: 'A', variant_sku: 'A', detail: { quantity: 1 }, unit_price: 10.005, total: 10.005 },
+      { id: 'li_b', product_title: 'B', variant_sku: 'B', detail: { quantity: 1 }, unit_price: 10.005, total: 10.005 },
+      { id: 'li_gift', product_title: 'Regalo', variant_sku: 'G', detail: { quantity: 1 }, unit_price: 0, total: 0 },
+    ],
+    shipping_methods: [],
+  });
+  const payload = buildStoreOrderPayload(order);
+  assert.deepEqual(payload.items.map((item) => item.quantity), [1, 1, 1]);
+  assert.deepEqual(validateStoreOrderPayload(payload, order.id, { allowZeroLines: true }).errors, []);
 });
 
 test('payload de envío: zona, dirección, descuento por línea y validación del contrato', () => {
@@ -84,7 +101,7 @@ test('payload de envío: zona, dirección, descuento por línea y validación de
   assert.equal(zoneForProvince(''), null);
 });
 
-test('payload de recojo: sin dirección; líneas con total 0 se omiten', () => {
+test('payload de recojo: sin dirección; líneas con total 0 entran (solo Tiendas Medusa)', () => {
   const order = medusaOrder({
     custom_display_id: 'L-ABC123',
     total: 100,
@@ -97,9 +114,11 @@ test('payload de recojo: sin dirección; líneas con total 0 se omiten', () => {
   const payload = buildStoreOrderPayload(order, { pickup: true });
   assert.equal(payload.orderNumber, 'L-ABC123');
   assert.deepEqual(payload.fulfillment, { type: 'pickup', zone: null, address: null });
-  assert.deepEqual(payload.items.map((item) => item.id), ['ordli_1']);
+  assert.deepEqual(payload.items.map((item) => [item.id, item.total, item.discount]), [['ordli_1', 100, 0], ['ordli_gift', 0, 0]]);
   assert.equal(payload.shipping.description, 'Recojo en almacén');
-  assert.deepEqual(validateStoreOrderPayload(payload, order.id).errors, []);
+  assert.deepEqual(validateStoreOrderPayload(payload, order.id, { allowZeroLines: true }).errors, []);
+  // La API propia sigue exigiendo total > 0 por línea.
+  assert.deepEqual(validateStoreOrderPayload(payload, order.id).errors.map((error) => error.path), ['items[1].total']);
   assert.equal(isPickupShippingOption({ service_zone: { fulfillment_set: { type: 'pickup' } } }), true);
   assert.equal(isPickupShippingOption({ service_zone: { fulfillment_set: { type: 'shipping' } } }), false);
 });
@@ -134,6 +153,16 @@ test('ventanas del poller: incremental con solape de 10 min y barrido por create
   assert.deepEqual(sweep.map((window) => window.field), ['updated_at', 'created_at']);
 });
 
+test('cursor: avanza al mayor leído pero no pasa del primer pedido fallido', () => {
+  const t = (iso) => new Date(iso).getTime();
+  assert.equal(nextCursor(null, null, null), null);
+  assert.equal(nextCursor('2026-11-30T10:00:00Z', null, null).toISOString(), '2026-11-30T10:00:00.000Z');
+  assert.equal(nextCursor('2026-11-30T10:00:00Z', t('2026-11-30T11:00:00Z'), null).toISOString(), '2026-11-30T11:00:00.000Z');
+  assert.equal(nextCursor('2026-11-30T10:00:00Z', t('2026-11-30T11:00:00Z'), t('2026-11-30T10:30:00Z')).toISOString(), '2026-11-30T10:30:00.000Z');
+  // Nunca retrocede.
+  assert.equal(nextCursor('2026-11-30T10:00:00Z', t('2026-11-30T11:00:00Z'), t('2026-11-30T09:55:00Z')).toISOString(), '2026-11-30T10:00:00.000Z');
+});
+
 test('cliente: Basic con la clave, sin redirecciones y errores tipados', async () => {
   const seen = [];
   const fetchImpl = async (url, init) => {
@@ -161,13 +190,19 @@ test('cliente: Basic con la clave, sin redirecciones y errores tipados', async (
   );
 });
 
-const items = [{ id: 'li_1', quantity: 2 }, { id: 'li_2', quantity: 1 }];
+const items = [
+  { id: 'li_1', requires_shipping: true, detail: { quantity: 2, fulfilled_quantity: 0 } },
+  { id: 'li_2', requires_shipping: true, detail: { quantity: 1, fulfilled_quantity: 0 } },
+];
+const withFulfilled = (list, fulfilled) => list.map((item) => ({
+  ...item, detail: { ...item.detail, fulfilled_quantity: fulfilled[item.id] ?? item.detail.fulfilled_quantity },
+}));
 
 test('convergencia: listo crea un fulfillment con lo pendiente, sin location_id', () => {
   assert.deepEqual(planConvergence({ status: 'pending', items, fulfillments: [] }, { target: 2 }), [
     { type: 'fulfill', items: [{ id: 'li_1', quantity: 2 }, { id: 'li_2', quantity: 1 }] },
   ]);
-  const partial = { status: 'pending', items, fulfillments: [
+  const partial = { status: 'pending', items: withFulfilled(items, { li_1: 2 }), fulfillments: [
     { id: 'ful_1', items: [{ line_item_id: 'li_1', quantity: 2 }] },
     { id: 'ful_x', canceled_at: '2026-11-30', items: [{ line_item_id: 'li_2', quantity: 1 }] },
   ] };
@@ -176,8 +211,56 @@ test('convergencia: listo crea un fulfillment con lo pendiente, sin location_id'
   assert.deepEqual(planConvergence({ status: 'canceled', items, fulfillments: [] }, { target: 4 }), []);
 });
 
+test('convergencia: sin cantidades de la tienda falla en vez de dar el despacho por hecho', () => {
+  // GET /admin/orders/:id?fields=items.quantity devuelve ítems sin cantidad.
+  assert.throws(() => planConvergence({ status: 'pending', items: [{ id: 'li_1' }], fulfillments: [] }, { target: 2 }), /cantidad/);
+  assert.throws(() => planConvergence({ status: 'pending', items: [], fulfillments: [] }, { target: 2 }), /sin ítems/);
+});
+
+test('convergencia: kit — lo despachado se lee por línea (fulfilled_quantity), no de los ítems del fulfillment', () => {
+  // Línea de 2 kits con 3 ítems de inventario; un fulfillment parcial de 1 kit
+  // trae 3 filas de cantidad 1 (sumarlas daría 3 ≥ 2 y parecería completo).
+  const order = {
+    status: 'pending',
+    items: [{ id: 'li_kit', requires_shipping: true, detail: { quantity: 2, fulfilled_quantity: 1 } }],
+    fulfillments: [{ id: 'ful_1', items: [
+      { line_item_id: 'li_kit', inventory_item_id: 'i1', quantity: 1 },
+      { line_item_id: 'li_kit', inventory_item_id: 'i2', quantity: 1 },
+      { line_item_id: 'li_kit', inventory_item_id: 'i3', quantity: 1 },
+    ] }],
+  };
+  assert.deepEqual(planConvergence(order, { target: 3 }), [{ type: 'fulfill', items: [{ id: 'li_kit', quantity: 1 }] }]);
+  const done = { ...order, items: [{ ...order.items[0], detail: { quantity: 2, fulfilled_quantity: 2 } }] };
+  assert.deepEqual(planConvergence(done, { target: 3 }), [{ type: 'ship', fulfillmentId: 'ful_1', items: [{ id: 'li_kit', quantity: 1 }] }]);
+});
+
+test('convergencia: separa ítems con y sin envío y por perfil de envío', () => {
+  const order = {
+    status: 'pending',
+    shipping_methods: [{ shipping_option_id: 'so_std' }, { shipping_option_id: 'so_big' }],
+    items: [
+      { id: 'li_std', requires_shipping: true, variant: { product: { shipping_profile: { id: 'sp_std' } } }, detail: { quantity: 1, fulfilled_quantity: 0 } },
+      { id: 'li_big', requires_shipping: true, variant: { product: { shipping_profile: { id: 'sp_big' } } }, detail: { quantity: 1, fulfilled_quantity: 0 } },
+      { id: 'li_gift_card', requires_shipping: false, detail: { quantity: 1, fulfilled_quantity: 0 } },
+    ],
+    fulfillments: [],
+  };
+  const profileByOption = new Map([['so_std', 'sp_std'], ['so_big', 'sp_big']]);
+  assert.deepEqual(planConvergence(order, { target: 2, profileByOption }), [
+    { type: 'fulfill', items: [{ id: 'li_std', quantity: 1 }], shippingOptionId: 'so_std' },
+    { type: 'fulfill', items: [{ id: 'li_big', quantity: 1 }], shippingOptionId: 'so_big' },
+    { type: 'fulfill', items: [{ id: 'li_gift_card', quantity: 1 }] },
+  ]);
+  // Un solo método de envío: no se fuerza shipping_option_id.
+  const single = { ...order, shipping_methods: [{ shipping_option_id: 'so_std' }], items: order.items.slice(0, 1).concat(order.items[2]) };
+  assert.deepEqual(planConvergence(single, { target: 2 }), [
+    { type: 'fulfill', items: [{ id: 'li_std', quantity: 1 }] },
+    { type: 'fulfill', items: [{ id: 'li_gift_card', quantity: 1 }] },
+  ]);
+});
+
 test('convergencia: enviado con etiqueta solo si hay guía; entregado; recojo sin shipment', () => {
-  const fulfilled = { status: 'pending', items, fulfillments: [{ id: 'ful_1', items: [{ line_item_id: 'li_1', quantity: 2 }, { line_item_id: 'li_2', quantity: 1 }] }] };
+  const fulfilled = { status: 'pending', items: withFulfilled(items, { li_1: 2, li_2: 1 }), fulfillments: [{ id: 'ful_1', items: [{ line_item_id: 'li_1', quantity: 2 }, { line_item_id: 'li_2', quantity: 1 }] }] };
   assert.deepEqual(planConvergence(fulfilled, { target: 3 }), [
     { type: 'ship', fulfillmentId: 'ful_1', items: [{ id: 'li_1', quantity: 2 }, { id: 'li_2', quantity: 1 }] },
   ]);
@@ -204,6 +287,10 @@ function fakeMedusa(order) {
       calls.push(['fulfill', body]);
       seq += 1;
       order.fulfillments.push({ id: `ful_${seq}`, items: body.items.map((item) => ({ line_item_id: item.id, quantity: item.quantity })) });
+      for (const entry of body.items) {
+        const line = order.items.find((item) => item.id === entry.id);
+        line.detail.fulfilled_quantity += entry.quantity;
+      }
     },
     async createShipment(id, fid, body) {
       calls.push(['ship', fid, body]);

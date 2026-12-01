@@ -20,6 +20,10 @@ import { createMedusaClient, MedusaApiError } from './client.js';
 export const MEDUSA_SOURCE = 'medusa';
 export const STOCK_SYNC_MODES = ['paused', 'on'];
 const REVIVE_WINDOW_DAYS = 7;
+// Notas con que push.js da por entregado un evento que la tienda aún no sabía
+// recibir; cuando la tienda anuncia la capacidad, esas entregas se reabren.
+export const NOTE_NO_DOCUMENTS = 'la tienda no anuncia orderDocuments';
+export const NOTE_NO_CONFIRM = 'la tienda no anuncia orderConfirm';
 
 export class MedusaStoreError extends Error {
   constructor(message, status = 400) {
@@ -285,6 +289,55 @@ async function reviveDeliveries(db, endpointId) {
   );
 }
 
+/**
+ * Al reconectar (clave rechazada o tienda desconectada) lo ocurrido mientras
+ * tanto no tiene entregas: integration_emit_event solo crea filas para
+ * endpoints activos y el trigger no emite con la tienda desconectada.
+ *  - crea las entregas que faltan para los eventos de la cuenta desde `since`;
+ *  - encola una convergencia (order.sync) por pedido con despacho tocado desde
+ *    `since`: el push es por estado, repetirlo es seguro.
+ * Los comprobantes de una tienda desconectada los publica luego el
+ * reconciliador (compara con integration_document_state).
+ */
+export async function resyncMedusaStore(db, { accountId, endpointId, since }) {
+  if (!since) return { deliveries: 0, orders: 0 };
+  const deliveries = (await db.query(
+    `insert into integration_deliveries (event_id, endpoint_id)
+     select e.id, $2 from integration_events e
+     where e.channel_account_id=$1 and e.created_at >= $3
+     on conflict (event_id, endpoint_id) do nothing`,
+    [accountId, endpointId, since],
+  )).rowCount;
+  const orders = (await db.query(
+    `select integration_emit_event(o.channel_account_id, 'order.sync', o.id, o.external_order_id,
+       jsonb_build_object('orderNumber', o.external_order_number))
+     from orders o
+     where o.channel_account_id=$1 and o.updated_at >= $2
+       and o.fulfillment_status in ('ready_to_ship', 'shipped', 'delivered') and o.order_status <> 'cancelled'`,
+    [accountId, since],
+  )).rowCount;
+  return { deliveries, orders };
+}
+
+/** Reabre lo que se dio por entregado porque la tienda no anunciaba la capacidad. */
+export async function reopenCapabilityDeliveries(db, endpointId, before, after) {
+  const notes = [];
+  if (after?.orderDocuments && !before?.orderDocuments) notes.push(NOTE_NO_DOCUMENTS);
+  if (after?.orderConfirm && !before?.orderConfirm) notes.push(NOTE_NO_CONFIRM);
+  if (!endpointId || !notes.length) return 0;
+  return (await db.query(
+    `update integration_deliveries set status='pending', attempts=0, next_attempt_at=now(), locked_until=null,
+       last_error=null, delivered_at=null, updated_at=now()
+     where endpoint_id=$1 and status='delivered' and last_error = any($2::text[])`,
+    [endpointId, notes],
+  )).rowCount;
+}
+
+function earliest(...dates) {
+  const valid = dates.filter(Boolean).map((value) => new Date(value)).filter((date) => !Number.isNaN(date.getTime()));
+  return valid.length ? new Date(Math.min(...valid.map((date) => date.getTime()))) : null;
+}
+
 /** Alta (o reconexión si la misma URL ya estuvo conectada en la empresa). */
 export async function connectMedusaStore(pool, companyIdValue, input = {}, deps = {}) {
   const companyId = parseId(companyIdValue, 'Empresa');
@@ -340,12 +393,19 @@ export async function connectMedusaStore(pool, companyIdValue, input = {}, deps 
     const secret = encryptSecret(probe.apiKey, env);
     const endpoint = await loadEndpoint(db, accountId);
     if (endpoint) {
+      const wasConnected = existing?.active && existing.settings?.integration === true;
+      const since = earliest(
+        endpoint.active ? null : (endpoint.disabled_at || endpoint.updated_at),
+        wasConnected ? null : existing?.updated_at,
+      );
       await db.query(
         `update integration_endpoints set url=$2, secret_encrypted=$3, active=true, disabled_reason=null, disabled_at=null, updated_at=now()
          where id=$1`,
         [endpoint.id, probe.backendUrl, secret],
       );
       await reviveDeliveries(db, endpoint.id);
+      await resyncMedusaStore(db, { accountId, endpointId: endpoint.id, since });
+      await reopenCapabilityDeliveries(db, endpoint.id, normalizeCapabilities(existing?.settings?.capabilities), probe.capabilities);
     } else {
       await db.query(
         `insert into integration_endpoints (channel_account_id, url, secret_encrypted, transport) values ($1, $2, $3, 'medusa')`,
@@ -374,6 +434,7 @@ export async function testMedusaStore(pool, companyIdValue, accountId, deps = {}
     `update order_channel_accounts set settings = settings || $2::jsonb, display_name=$3, updated_at=now() where id=$1`,
     [account.id, JSON.stringify({ storeName: probe.storeName, capabilities: probe.capabilities }), probe.storeName],
   );
+  await reopenCapabilityDeliveries(pool, endpoint.id, medusaSettings(account).capabilities, probe.capabilities);
   return { probe: probeView(probe), store: await describeStore(pool, await loadMedusaAccount(pool, companyId, account.id)) };
 }
 
@@ -442,16 +503,22 @@ export async function updateMedusaStore(pool, companyIdValue, accountId, patch =
         [account.id],
       );
     }
+    const endpointNow = await loadEndpoint(db, account.id);
+    if (probe && endpointNow) {
+      await reopenCapabilityDeliveries(db, endpointNow.id, medusaSettings(account).capabilities, probe.capabilities);
+    }
     if (probe && patch.apiKey !== undefined) {
-      const endpoint = await loadEndpoint(db, account.id);
+      const endpoint = endpointNow;
       const secret = encryptSecret(probe.apiKey, env);
       if (endpoint) {
+        const since = endpoint.active ? null : (endpoint.disabled_at || endpoint.updated_at);
         await db.query(
           `update integration_endpoints set url=$2, secret_encrypted=$3, active=true, disabled_reason=null, disabled_at=null, updated_at=now()
            where id=$1`,
           [endpoint.id, probe.backendUrl, secret],
         );
         await reviveDeliveries(db, endpoint.id);
+        await resyncMedusaStore(db, { accountId: account.id, endpointId: endpoint.id, since });
       } else {
         await db.query(
           `insert into integration_endpoints (channel_account_id, url, secret_encrypted, transport) values ($1, $2, $3, 'medusa')`,

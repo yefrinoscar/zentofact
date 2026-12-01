@@ -156,7 +156,7 @@ export function createMedusaClient({
     },
     async getShippingOption(id) {
       return (await request('GET', `/admin/shipping-options/${enc(id)}`, {
-        query: { fields: 'id,name,service_zone.fulfillment_set.type' },
+        query: { fields: 'id,name,shipping_profile_id,service_zone.fulfillment_set.type' },
       })).shipping_option;
     },
     createFulfillment(orderId, body) {

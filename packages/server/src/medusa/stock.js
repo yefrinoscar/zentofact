@@ -121,6 +121,7 @@ async function listReservationsFor(client, locationId, itemIds) {
         location_id: locationId,
         inventory_item_id: chunk,
         fields: RESERVATION_FIELDS,
+        order: 'id',
         limit: PAGE,
         offset,
       });
@@ -179,7 +180,8 @@ export async function reconcileMedusaStock(db, connection, { compareOnly = false
   let changedCount = 0;
   let pushed = 0;
   for (let offset = 0; ; offset += PAGE) {
-    const data = await connection.client.listInventoryItems({ fields: INVENTORY_FIELDS, limit: PAGE, offset });
+    // Orden estable: sin `order` la paginación por offset puede repetir o saltar ítems.
+    const data = await connection.client.listInventoryItems({ fields: INVENTORY_FIELDS, order: 'id', limit: PAGE, offset });
     const items = data.inventory_items || [];
     scanned += items.length;
     const rows = await rowsForItems(db, connection, items);

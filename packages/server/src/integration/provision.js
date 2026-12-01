@@ -130,11 +130,11 @@ export async function provisionIntegration(db, options, { env = process.env } = 
       webhookSecret = generateWebhookSecret();
       const replaced = (await client.query(
         `update integration_endpoints set active=false, disabled_reason='reemplazado', disabled_at=now(), updated_at=now()
-         where channel_account_id=$1 and active returning id`,
+         where channel_account_id=$1 and active and transport='webhook' returning id`,
         [accountId],
       )).rows.map((row) => Number(row.id));
       const endpointId = Number((await client.query(
-        `insert into integration_endpoints (channel_account_id, url, secret_encrypted) values ($1, $2, $3) returning id`,
+        `insert into integration_endpoints (channel_account_id, url, secret_encrypted, transport) values ($1, $2, $3, 'webhook') returning id`,
         [accountId, options.webhookUrl, encryptSecret(webhookSecret, env)],
       )).rows[0].id);
       if (replaced.length) {

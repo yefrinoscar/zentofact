@@ -215,7 +215,14 @@ export function buildOrderDocumentInput(order, input) {
     );
   const name = String(client.name || "").trim();
   if (!name) throw new Error("Ingresa el nombre o razón social del cliente.");
-  const details = order.items.map((item) => {
+  // Líneas de regalo (total 0) de la tienda web: reservan y descuentan stock,
+  // pero no van al comprobante (no se emiten como operación gratuita).
+  const billable = order.items.filter(
+    (item) => !(order.channelCode === "external" && item.total != null && Number(item.total) === 0),
+  );
+  if (!billable.length)
+    throw new Error("El pedido no tiene productos con importe para emitir.");
+  const details = billable.map((item) => {
     const quantity = Number(item.quantity);
     const gross =
       item.total == null

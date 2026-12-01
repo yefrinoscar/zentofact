@@ -231,7 +231,7 @@ export function buildStockDiscountFailedNotification({
 /**
  * Tiendas Medusa con problemas: clave rechazada (endpoint desactivado),
  * entregas fallidas (despacho o comprobantes) y pedidos que la tienda
- * despachó o canceló por su cuenta.
+ * despachó, canceló o reembolsó por su cuenta.
  */
 export function buildMedusaStoreIssueNotification({
   disabledStores = 0,
@@ -248,7 +248,7 @@ export function buildMedusaStoreIssueNotification({
   const parts = [];
   if (disabled > 0) parts.push(disabled === 1 ? 'una tienda rechazó su clave' : `${countLabel(disabled)} tiendas rechazaron su clave`);
   if (failed > 0) parts.push(failed === 1 ? 'un envío a la tienda falló' : `${countLabel(failed)} envíos a la tienda fallaron`);
-  if (manual > 0) parts.push(manual === 1 ? 'un pedido se despachó o canceló desde la tienda' : `${countLabel(manual)} pedidos se despacharon o cancelaron desde la tienda`);
+  if (manual > 0) parts.push(manual === 1 ? 'un pedido se despachó, canceló o reembolsó desde la tienda' : `${countLabel(manual)} pedidos se despacharon, cancelaron o reembolsaron desde la tienda`);
   return {
     id: `medusa_store_issue:${disabled}:${failed}:${manual}`,
     kind: NOTIFICATION_KINDS.medusaStoreIssue,

@@ -9,15 +9,27 @@
 //   order.received/cancelled, inventory.updated, integration.ping → nada
 
 import { storeOrderDocuments } from '../integration/store-orders.js';
-import { loadMedusaConnection } from './accounts.js';
+import { loadMedusaConnection, NOTE_NO_CONFIRM, NOTE_NO_DOCUMENTS } from './accounts.js';
 import { MedusaApiError } from './client.js';
+import { withAdvisoryLock } from './lock.js';
 import { ZENTOFACT_FULFILLMENT_RANK } from './payload.js';
 
+/**
+ * Campos de GET /admin/orders/:id para converger. El remote query solo
+ * devuelve lo pedido: la cantidad y lo ya despachado viven en el detalle del
+ * ítem (`items.detail.*`); `items.quantity` sola vuelve vacía.
+ * `fulfilled_quantity` es por línea, así un kit (varios ítems de inventario
+ * por línea) no se cuenta de más.
+ */
 export const CONVERGE_ORDER_FIELDS = [
   'id',
   'status',
   'items.id',
-  'items.quantity',
+  'items.requires_shipping',
+  'items.detail.quantity',
+  'items.detail.fulfilled_quantity',
+  'items.variant.product.shipping_profile.id',
+  'shipping_methods.shipping_option_id',
   'fulfillments.id',
   'fulfillments.shipped_at',
   'fulfillments.delivered_at',
@@ -26,9 +38,11 @@ export const CONVERGE_ORDER_FIELDS = [
   'fulfillments.items.quantity',
 ].join(',');
 
-const FULFILLMENT_EVENTS = new Set(['order.ready', 'order.shipped', 'order.delivered']);
+// order.sync: convergencia pedida al reconectar la tienda (no la emite el trigger).
+const FULFILLMENT_EVENTS = new Set(['order.ready', 'order.shipped', 'order.delivered', 'order.sync']);
 const DOCUMENT_EVENTS = new Set(['document.accepted', 'document.voided']);
 const MAX_PASSES = 4;
+export const BUSY_RETRY_SECONDS = 20;
 
 let corePromise;
 function loadCore() {
@@ -48,38 +62,85 @@ export function shipmentLabels(progress = {}) {
   return [{ tracking_number: trackingNumber, tracking_url: trackingUrl || '#', label_url: '#' }];
 }
 
+function finite(value) {
+  if (value == null || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * Ítems con cantidad por despachar. Lanza si la tienda no devolvió cantidades:
+ * planear "nada" con datos incompletos daría la entrega por hecha.
+ */
+export function pendingItems(order) {
+  const items = (order?.items || []).filter((item) => item?.id);
+  if (!items.length) throw new Error('La tienda devolvió el pedido sin ítems; no se puede despachar.');
+  const pending = [];
+  for (const item of items) {
+    const quantity = finite(item.detail?.quantity ?? item.quantity);
+    const fulfilled = finite(item.detail?.fulfilled_quantity);
+    if (quantity == null || fulfilled == null) {
+      throw new Error(`La tienda no devolvió la cantidad del ítem ${item.id}; no se puede despachar.`);
+    }
+    const left = quantity - fulfilled;
+    if (left > 0) pending.push({ item, quantity: left });
+  }
+  return pending;
+}
+
+/**
+ * Agrupa lo pendiente en fulfillments que Medusa acepta: no mezcla ítems con
+ * y sin envío, y separa por perfil de envío. Con varios métodos de envío elige
+ * la opción cuyo perfil coincide (`profileByOption`).
+ */
+export function fulfillmentGroups(order, pending, profileByOption = null) {
+  const optionIds = [...new Set((order.shipping_methods || []).map((m) => m?.shipping_option_id).filter(Boolean))];
+  const groups = new Map();
+  for (const { item, quantity } of pending) {
+    const ships = item.requires_shipping !== false;
+    const profile = ships ? item.variant?.product?.shipping_profile?.id || null : null;
+    const key = ships ? `ship:${profile || ''}` : 'noship';
+    if (!groups.has(key)) groups.set(key, { ships, profile, items: [] });
+    groups.get(key).items.push({ id: item.id, quantity });
+  }
+  return [...groups.values()].map((group) => {
+    let shippingOptionId;
+    if (group.ships && optionIds.length > 1 && profileByOption) {
+      shippingOptionId = optionIds.find((id) => profileByOption.get(id) === group.profile)
+        || (group.profile ? undefined : optionIds[0]);
+    }
+    return { type: 'fulfill', items: group.items, ...(shippingOptionId ? { shippingOptionId } : {}) };
+  });
+}
+
 /**
  * Siguiente paso para que el pedido de Medusa alcance el avance de Zentofact.
  * `target`: rango de Zentofact (2 listo, 3 enviado, 4 entregado).
  * Devuelve [] cuando ya convergió. Pura: se prueba sin red.
  */
-export function planConvergence(order, { target, pickup = false, labels } = {}) {
+export function planConvergence(order, { target, pickup = false, labels, profileByOption = null } = {}) {
   if (!order || order.status === 'canceled' || !(target >= 2)) return [];
   const active = (order.fulfillments || []).filter((fulfillment) => fulfillment && !fulfillment.canceled_at);
-  const fulfilled = new Map();
-  for (const fulfillment of active) {
-    for (const item of fulfillment.items || []) {
-      if (!item?.line_item_id) continue;
-      fulfilled.set(item.line_item_id, (fulfilled.get(item.line_item_id) || 0) + Number(item.quantity || 0));
-    }
-  }
-  const pending = (order.items || [])
-    .filter((item) => item?.id)
-    .map((item) => ({ id: item.id, quantity: Number(item.quantity || 0) - (fulfilled.get(item.id) || 0) }))
-    .filter((item) => item.quantity > 0);
-  if (pending.length) return [{ type: 'fulfill', items: pending }];
+  const pending = pendingItems(order);
+  if (pending.length) return fulfillmentGroups(order, pending, profileByOption);
 
   if (target >= 3 && !pickup) {
     const ships = active
       .filter((fulfillment) => !fulfillment.shipped_at && !fulfillment.delivered_at)
-      .map((fulfillment) => ({
-        type: 'ship',
-        fulfillmentId: fulfillment.id,
-        items: (fulfillment.items || [])
-          .filter((item) => item?.line_item_id)
-          .map((item) => ({ id: item.line_item_id, quantity: Number(item.quantity || 0) })),
-        ...(labels ? { labels } : {}),
-      }));
+      .map((fulfillment) => {
+        // Una fila por línea (un kit trae una por ítem de inventario); Medusa
+        // calcula las cantidades del shipment desde el fulfillment.
+        const byLine = new Map();
+        for (const item of fulfillment.items || []) {
+          if (item?.line_item_id && !byLine.has(item.line_item_id)) byLine.set(item.line_item_id, Number(item.quantity || 0));
+        }
+        return {
+          type: 'ship',
+          fulfillmentId: fulfillment.id,
+          items: [...byLine].map(([id, quantity]) => ({ id, quantity })),
+          ...(labels ? { labels } : {}),
+        };
+      });
     if (ships.length) return ships;
   }
   if (target >= 4) {
@@ -92,7 +153,10 @@ export function planConvergence(order, { target, pickup = false, labels } = {}) 
 
 async function executeAction(client, orderId, action) {
   if (action.type === 'fulfill') {
-    await client.createFulfillment(orderId, { items: action.items });
+    await client.createFulfillment(orderId, {
+      items: action.items,
+      ...(action.shippingOptionId ? { shipping_option_id: action.shippingOptionId } : {}),
+    });
   } else if (action.type === 'ship') {
     await client.createShipment(orderId, action.fulfillmentId, {
       items: action.items,
@@ -103,26 +167,58 @@ async function executeAction(client, orderId, action) {
   }
 }
 
+/** Perfil de envío de cada opción, solo si el pedido tiene varios métodos de envío. */
+async function shippingProfiles(client, order, cache) {
+  const optionIds = [...new Set((order?.shipping_methods || []).map((m) => m?.shipping_option_id).filter(Boolean))];
+  if (optionIds.length < 2) return null;
+  for (const id of optionIds) {
+    if (cache.has(id)) continue;
+    const option = await client.getShippingOption(id).catch((error) => {
+      if (error instanceof MedusaApiError && error.status === 404) return null;
+      throw error;
+    });
+    cache.set(id, option?.shipping_profile_id || null);
+  }
+  return cache;
+}
+
 /** Converge el despacho del pedido. Devuelve las acciones ejecutadas. */
 export async function convergeFulfillment(client, row) {
   const target = ZENTOFACT_FULFILLMENT_RANK[row.fulfillment_status];
   if (row.order_status === 'cancelled' || !(target >= 2)) return { done: [], note: 'sin despacho que enviar' };
   const pickup = isPickupOrder(row);
   const labels = shipmentLabels(row.metadata?.storeFulfillment || {});
+  const profiles = new Map();
   const done = [];
   for (let pass = 0; pass < MAX_PASSES; pass += 1) {
     const order = await client.getOrder(row.external_order_id, CONVERGE_ORDER_FIELDS);
     if (order?.status === 'canceled') return { done, note: 'pedido cancelado en la tienda' };
-    const actions = planConvergence(order, { target, pickup, labels });
+    const profileByOption = await shippingProfiles(client, order, profiles);
+    const actions = planConvergence(order, { target, pickup, labels, profileByOption });
     if (!actions.length) return { done };
-    // Un fulfillment nuevo cambia los ids: se vuelve a leer antes de seguir.
-    const batch = actions[0].type === 'fulfill' ? [actions[0]] : actions;
-    for (const action of batch) {
+    // Los fulfillments nuevos cambian los ids: se vuelve a leer antes de seguir.
+    for (const action of actions) {
       await executeAction(client, row.external_order_id, action);
       done.push(action.type);
     }
   }
   return { done, note: 'convergencia incompleta; se reintentará' };
+}
+
+/**
+ * Tras crear un fulfillment, Medusa descuenta su stock: se vuelve a anotar el
+ * SKU para que el espejo de stock lo recalcule en la próxima vuelta (30 s).
+ */
+async function requeueOrderStock(pool, row) {
+  await pool.query(
+    `insert into medusa_stock_changes (channel_account_id, product_id)
+     select o.channel_account_id, oi.product_id from orders o
+     join order_items oi on oi.order_id=o.id
+     join order_channel_accounts a on a.id=o.channel_account_id
+     where o.id=$1 and oi.product_id is not null and a.settings->>'stockSync'='on'
+     on conflict (channel_account_id, product_id) do update set changed_at=now()`,
+    [row.id],
+  );
 }
 
 export function documentExternalId(documentKey) {
@@ -179,30 +275,42 @@ export async function pushDocument(client, db, row, documentKey, core) {
 /**
  * Ejecuta una entrega del outbox para una tienda Medusa. Lanza MedusaApiError
  * (u otro error) cuando falla; deliveries.js decide reintento o desactivación.
+ * El despacho de un pedido se serializa con un lock por pedido (réplicas o
+ * lease vencido): si otra entrega lo tiene, se devuelve `reschedule`.
  */
 export async function runMedusaDelivery(pool, event, endpoint, deps = {}) {
   const type = event.type;
   if (!FULFILLMENT_EVENTS.has(type) && !DOCUMENT_EVENTS.has(type) && type !== 'order.confirmed') {
     return { note: 'sin acción en la tienda' };
   }
+  if (!event.order_id) return { note: 'pedido no encontrado' };
   const connection = deps.connection
     || await loadMedusaConnection(pool, endpoint.channel_account_id, { env: deps.env, fetchImpl: deps.fetchImpl });
   if (!connection) throw new MedusaApiError({ message: 'La tienda no está conectada.', retryable: true });
-  const row = event.order_id
-    ? (await pool.query('select * from orders where id=$1', [event.order_id])).rows[0]
-    : null;
-  if (!row) return { note: 'pedido no encontrado' };
   const { client, settings } = connection;
+  const loadRow = async () => (await pool.query('select * from orders where id=$1', [event.order_id])).rows[0] || null;
 
-  if (type === 'order.confirmed') {
-    if (!settings.capabilities.orderConfirm) return { note: 'la tienda no anuncia orderConfirm' };
-    if (row.order_status === 'cancelled' || row.fulfillment_status === 'cancelled') return { note: 'pedido cancelado' };
-    await client.confirmOrder(row.external_order_id);
-    return { done: ['confirm'] };
+  if (type === 'order.confirmed' || FULFILLMENT_EVENTS.has(type)) {
+    const locked = await withAdvisoryLock(pool, `medusa-order:${event.order_id}`, async () => {
+      const row = await loadRow();
+      if (!row) return { note: 'pedido no encontrado' };
+      if (type === 'order.confirmed') {
+        if (!settings.capabilities.orderConfirm) return { note: NOTE_NO_CONFIRM };
+        if (row.order_status === 'cancelled' || row.fulfillment_status === 'cancelled') return { note: 'pedido cancelado' };
+        await client.confirmOrder(row.external_order_id);
+        return { done: ['confirm'] };
+      }
+      const result = await convergeFulfillment(client, row);
+      if (result.done.includes('fulfill')) await requeueOrderStock(pool, row);
+      return result;
+    });
+    if (locked.skipped) return { reschedule: BUSY_RETRY_SECONDS, note: 'otra entrega del pedido está en curso' };
+    return locked.result;
   }
-  if (FULFILLMENT_EVENTS.has(type)) return convergeFulfillment(client, row);
 
-  if (!settings.capabilities.orderDocuments) return { note: 'la tienda no anuncia orderDocuments' };
+  if (!settings.capabilities.orderDocuments) return { note: NOTE_NO_DOCUMENTS };
+  const row = await loadRow();
+  if (!row) return { note: 'pedido no encontrado' };
   const core = deps.core || await loadCore();
   const key = event.payload?.documentId;
   if (!key) return { note: 'evento sin comprobante' };

@@ -86,6 +86,15 @@ async function deliverToMedusa(pool, delivery, event, endpoint, deps) {
   const attempts = Number(delivery.attempts) + 1;
   try {
     const result = await runMedusaDelivery(pool, event, endpoint, deps);
+    if (result?.reschedule) {
+      // Otra entrega del mismo pedido tiene el lock: se reprograma sin gastar intentos.
+      await pool.query(
+        `update integration_deliveries set next_attempt_at=now() + ($2::int * interval '1 second'), locked_until=null,
+           updated_at=now() where id=$1`,
+        [delivery.id, result.reschedule],
+      );
+      return { status: 'postponed', note: result.note, retryInSeconds: result.reschedule };
+    }
     await pool.query(
       `update integration_deliveries set status='delivered', attempts=$2, last_status_code=200, last_error=$3,
          delivered_at=now(), locked_until=null, updated_at=now() where id=$1`,
