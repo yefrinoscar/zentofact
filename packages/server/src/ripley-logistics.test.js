@@ -49,15 +49,21 @@ test('el sandbox logístico inicia con una etiqueta elegible y sin manifiesto', 
   assert.equal(labels.environment, 'simulated');
 });
 
-test('rechaza una URL Mirakl como SVC antes de enviar credenciales', async (t) => {
+test('una URL Mirakl en SVC usa el host SVC por defecto y nunca autentica en Mirakl', async (t) => {
   enableSvc(t);
-  await assert.rejects(() => listRipleySvcLabels(7, {}, {
+  const hosts = [];
+  await listRipleySvcLabels(7, {}, {
     getCompany: async () => ({ id: 7, activo: true,
       ripley_svc_base_url: 'https://ripleyperu-prod.mirakl.net',
       ripley_svc_username: 'seller', ripley_svc_password: 'clave',
     }),
-    fetchImpl: async () => { assert.fail('No debe autenticar en otro host'); },
-  }), /Mirakl no corresponde a SVC/);
+    fetchImpl: async (url) => {
+      hosts.push(new URL(url).hostname);
+      throw new Error('detener');
+    },
+  }).catch(() => {});
+  assert.ok(hosts.length > 0);
+  assert.ok(hosts.every((host) => host === 'sellercenter.ripleylabs.com'));
 });
 
 test('acepta credenciales SVC guardadas en snake_case', async (t) => {

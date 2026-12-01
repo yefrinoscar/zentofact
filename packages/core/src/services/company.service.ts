@@ -112,9 +112,9 @@ function normalizeRipleySvcBaseUrl(value?: string | null): string | undefined {
     throw new Error('La URL de SVC Ripley es inválida.');
   }
   if (parsed.protocol !== 'https:') throw new Error('La URL de SVC Ripley debe usar HTTPS.');
-  if (parsed.hostname === 'mirakl.net' || parsed.hostname.endsWith('.mirakl.net')) {
-    throw new Error('La URL de Mirakl no corresponde a SVC. Configura la URL de API entregada por Ripley.');
-  }
+  // A Mirakl host here is a mix-up with the Mirakl API URL; clear it so SVC uses its default host.
+  const host = parsed.hostname.toLowerCase();
+  if (host === 'mirakl.net' || host.endsWith('.mirakl.net')) return '';
   return parsed.origin;
 }
 
