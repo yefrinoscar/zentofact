@@ -12,7 +12,8 @@ import {
   useReactTable,
 } from '@tanstack/react-table';
 import api from '../lib/api';
-import MedusaStoresSection from '@/components/MedusaStoresSection';
+import { AddMedusaStoreForm, MedusaStoreDetail, medusaStoreStatus, useMedusaStores } from '@/components/MedusaStoresSection';
+import { ChannelMark } from '@/components/channel-mark';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -26,6 +27,79 @@ import {
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+
+function ChannelNavItem({
+  active, mark, label, ok, indent, onClick,
+}: {
+  active: boolean;
+  mark?: React.ReactNode;
+  label: string;
+  ok: boolean;
+  indent?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-current={active ? 'page' : undefined}
+      className={cn(
+        'flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-2 text-left text-sm transition hover:bg-muted',
+        indent && 'pl-9',
+        active && 'bg-muted font-medium',
+      )}
+    >
+      {mark}
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <span
+        className={cn('size-2 shrink-0 rounded-full', ok ? 'bg-emerald-500' : 'bg-amber-500')}
+        title={ok ? 'Configurado' : 'Falta configurar'}
+      />
+    </button>
+  );
+}
+
+function MedusaMark() {
+  return (
+    <span className="grid size-6 shrink-0 place-items-center rounded-[3px] bg-indigo-600 text-[10px] font-bold text-white" aria-hidden="true">M</span>
+  );
+}
+
+function ChannelHeader({ title, badge, subtitle, action }: { title: string; badge?: React.ReactNode; subtitle?: string; action?: React.ReactNode }) {
+  return (
+    <div className="flex flex-col gap-3 pb-2 sm:flex-row sm:items-start sm:justify-between">
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-base font-semibold">{title}</h3>
+          {badge}
+        </div>
+        {subtitle && <p className="mt-0.5 text-sm text-muted-foreground">{subtitle}</p>}
+      </div>
+      {action}
+    </div>
+  );
+}
+
+function ChannelGroup({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div className="border-t border-border pb-5 pt-4">
+      <p className="mb-3 text-xs font-medium uppercase tracking-wide text-muted-foreground">{title}</p>
+      <div className="space-y-3">{children}</div>
+    </div>
+  );
+}
+
+function ChannelSetting({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-4">
+      <div className="min-w-0">
+        <p className="text-sm font-medium">{title}</p>
+        {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
+      </div>
+      {children}
+    </div>
+  );
+}
 
 async function fileToBase64(file: File): Promise<string> {
   const buf = await file.arrayBuffer();
@@ -102,7 +176,8 @@ type OrderSyncStatus = {
   lastError?: string | null;
 };
 
-type CompanyEditorSection = 'company' | 'channels' | 'billing';
+type CompanyEditorSection = 'company' | 'channels';
+type ChannelView = 'mercado_libre' | 'falabella' | 'ripley' | `medusa:${number}` | 'medusa:new';
 
 const initialAutoEmission: ChannelAutoEmission = { falabella: false, ripley: false };
 const initialAutoCreateOrders: ChannelAutoCreateOrders = { falabella: true, ripley: true };
@@ -261,6 +336,8 @@ export default function Companies() {
   const [mercadoLibreConfigured, setMercadoLibreConfigured] = useState(false);
   const [mercadoLibreMessage, setMercadoLibreMessage] = useState('');
   const [editorSection, setEditorSection] = useState<CompanyEditorSection>('company');
+  const [channelView, setChannelView] = useState<ChannelView>('mercado_libre');
+  const medusaQuery = useMedusaStores(editing?.id);
 
   const load = () => {
     setLoadingCompanies(true);
@@ -325,6 +402,7 @@ export default function Companies() {
     setInitialFalabellaAutoEmission(false);
     setMercadoLibreConfigured(false);
     setEditorSection('company');
+    setChannelView('mercado_libre');
     if (certInputRef.current) certInputRef.current.value = '';
   };
 
@@ -750,6 +828,15 @@ export default function Companies() {
     form.falabellaApiUserId.trim()
     && (form.falabellaApiKey.trim() || editing?.hasFalabellaCredentials),
   );
+  const ripleyReady = Boolean(
+    (form.ripleyApiKey.trim() || editing?.hasRipleyCredentials)
+    && form.ripleySvcUsername.trim()
+    && (form.ripleySvcPassword.trim() || editing?.hasRipleySvcCredentials),
+  );
+  const medusaStores = medusaQuery.data?.stores ?? [];
+  const selectedMedusaStore = channelView.startsWith('medusa:') && channelView !== 'medusa:new'
+    ? medusaStores.find((store) => `medusa:${store.id}` === channelView) ?? null
+    : null;
 
   return (
     <div className="space-y-4">
@@ -812,7 +899,6 @@ export default function Companies() {
                 {([
                   ['company', 'Empresa'],
                   ['channels', 'Canales'],
-                  ['billing', 'Facturación'],
                 ] as const).map(([section, label]) => (
                   <button
                     key={section}
@@ -890,116 +976,194 @@ export default function Companies() {
                 )}
 
                 {editorSection === 'channels' && (
-                  <div className="mx-auto max-w-3xl divide-y divide-border">
-                    <section className="pb-7">
-                      <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <h3 className="font-medium">Mercado Libre</h3>
-                            <SetupBadge
-                              ok={editing?.hasMercadoLibreCredentials === true}
-                              okTitle="Cuenta autorizada"
-                              badTitle={mercadoLibreConfigured ? 'Aplicación lista; falta autorizar la cuenta' : 'Completa y guarda la aplicación'}
-                              okLabel="Cuenta conectada"
-                              badLabel={mercadoLibreConfigured ? 'Lista para conectar' : 'Aplicación pendiente'}
+                  <div className="grid grid-cols-1 gap-6 md:grid-cols-[13rem_1fr]">
+                    <nav aria-label="Canales de la empresa" className="flex flex-col gap-0.5 md:border-r md:border-border md:pr-4">
+                      <ChannelNavItem
+                        active={channelView === 'mercado_libre'}
+                        mark={<ChannelMark code="mercado_libre" size="md" />}
+                        label="Mercado Libre"
+                        ok={editing?.hasMercadoLibreCredentials === true}
+                        onClick={() => setChannelView('mercado_libre')}
+                      />
+                      <ChannelNavItem
+                        active={channelView === 'falabella'}
+                        mark={<ChannelMark code="falabella" size="md" />}
+                        label="Falabella"
+                        ok={falabellaCredentialsReady}
+                        onClick={() => setChannelView('falabella')}
+                      />
+                      <ChannelNavItem
+                        active={channelView === 'ripley'}
+                        mark={<ChannelMark code="ripley" size="md" />}
+                        label="Ripley"
+                        ok={ripleyReady}
+                        onClick={() => setChannelView('ripley')}
+                      />
+                      {editing?.id ? (
+                        <>
+                          <p className="mt-3 flex items-center gap-2 px-2 pb-1 text-xs font-medium text-muted-foreground">
+                            <MedusaMark /> Tiendas Medusa
+                          </p>
+                          {medusaStores.map((store) => (
+                            <ChannelNavItem
+                              key={store.id}
+                              indent
+                              active={channelView === `medusa:${store.id}`}
+                              label={store.storeName}
+                              ok={medusaStoreStatus(store).ok}
+                              onClick={() => setChannelView(`medusa:${store.id}`)}
                             />
-                          </div>
-                          <p className="mt-1 text-sm text-muted-foreground">Guarda la aplicación y autoriza la cuenta administradora.</p>
-                        </div>
-                        {editing?.hasMercadoLibreCredentials ? (
-                          <Button type="button" variant="outline" disabled={saving} onClick={() => void disconnectMercadoLibre()}>Desconectar</Button>
-                        ) : (
-                          <Button type="button" variant="outline" disabled={saving || !mercadoLibreConfigured} onClick={connectMercadoLibre}>Conectar cuenta</Button>
-                        )}
-                      </div>
-                      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                        {field('App ID', 'mercadoLibreAppId', 'text', 'ID de la aplicación')}
-                        {field('Client Secret', 'mercadoLibreClientSecret', 'password', editing?.hasMercadoLibreAppCredentials ? 'Dejar vacío para conservarlo' : '', {
-                          revealable: true,
-                          revealed: showMercadoLibreClientSecret,
-                          onToggleReveal: () => setShowMercadoLibreClientSecret((value) => !value),
-                        })}
-                        <div className="md:col-span-2">{field('Redirect URI', 'mercadoLibreRedirectUri', 'url')}</div>
-                      </div>
-                      <p className="mt-3 text-xs text-muted-foreground">El Client Secret queda oculto después de guardar. La cuenta se conecta una sola vez y el acceso se renueva automáticamente.</p>
-                      {editing?.hasMercadoLibreCredentials && (
-                        <p className="mt-2 text-xs text-muted-foreground">Cuenta {editing.mercadoLibreUserId || 'autorizada'} · {editing.mercadoLibreSiteId || 'MPE'}</p>
+                          ))}
+                          <button
+                            type="button"
+                            onClick={() => setChannelView('medusa:new')}
+                            className={cn(
+                              'flex items-center gap-2 rounded-lg py-2 pl-9 pr-2 text-left text-sm text-muted-foreground transition hover:bg-muted hover:text-foreground',
+                              channelView === 'medusa:new' && 'bg-muted font-medium text-foreground',
+                            )}
+                          >
+                            <Plus className="size-3.5" /> Agregar tienda
+                          </button>
+                        </>
+                      ) : null}
+                    </nav>
+
+                    <div className="min-w-0">
+                      {channelView === 'mercado_libre' && (
+                        <section>
+                          <ChannelHeader
+                            title="Mercado Libre"
+                            badge={(
+                              <SetupBadge
+                                ok={editing?.hasMercadoLibreCredentials === true}
+                                okTitle="Cuenta autorizada"
+                                badTitle={mercadoLibreConfigured ? 'Aplicación lista; falta autorizar la cuenta' : 'Completa y guarda la aplicación'}
+                                okLabel="Cuenta conectada"
+                                badLabel={mercadoLibreConfigured ? 'Lista para conectar' : 'Aplicación pendiente'}
+                              />
+                            )}
+                            subtitle={editing?.hasMercadoLibreCredentials
+                              ? `Cuenta ${editing.mercadoLibreUserId || 'autorizada'} · ${editing.mercadoLibreSiteId || 'MPE'}`
+                              : 'Guarda la aplicación y autoriza la cuenta administradora.'}
+                            action={editing?.hasMercadoLibreCredentials ? (
+                              <Button type="button" variant="outline" size="sm" disabled={saving} onClick={() => void disconnectMercadoLibre()}>Desconectar</Button>
+                            ) : (
+                              <Button type="button" variant="outline" size="sm" disabled={saving || !mercadoLibreConfigured} onClick={connectMercadoLibre}>Conectar cuenta</Button>
+                            )}
+                          />
+                          <ChannelGroup title="Aplicación">
+                            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                              {field('App ID', 'mercadoLibreAppId', 'text', 'ID de la aplicación')}
+                              {field('Client Secret', 'mercadoLibreClientSecret', 'password', editing?.hasMercadoLibreAppCredentials ? 'Dejar vacío para conservarlo' : '', {
+                                revealable: true,
+                                revealed: showMercadoLibreClientSecret,
+                                onToggleReveal: () => setShowMercadoLibreClientSecret((value) => !value),
+                              })}
+                              <div className="md:col-span-2">{field('Redirect URI', 'mercadoLibreRedirectUri', 'url')}</div>
+                            </div>
+                            <p className="text-xs text-muted-foreground">El Client Secret queda oculto después de guardar. La cuenta se conecta una sola vez y el acceso se renueva automáticamente.</p>
+                          </ChannelGroup>
+                          {channelSyncErrors.mercado_libre && <p className="mt-3 text-xs text-destructive">{channelSyncErrors.mercado_libre}</p>}
+                        </section>
                       )}
-                      {channelSyncErrors.mercado_libre && <p className="mt-3 text-xs text-destructive">{channelSyncErrors.mercado_libre}</p>}
-                    </section>
 
-                    <section className="py-7">
-                      <h3 className="font-medium">Falabella</h3>
-                      <p className="mb-4 text-sm text-muted-foreground">Acceso de Seller Center y API.</p>
-                      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                        {field('Usuario Seller', 'sellerUsername')}
-                        {field('Contraseña Seller', 'sellerPassword', 'password', editing?.hasSellerPassword ? 'Dejar vacío para conservarla' : '', {
-                          revealable: true, revealed: showSellerPassword, onToggleReveal: () => setShowSellerPassword((value) => !value),
-                        })}
-                        {field('User ID API', 'falabellaApiUserId', 'text', 'Integration Management > API')}
-                        {field('API Key', 'falabellaApiKey', 'password', editing?.hasFalabellaCredentials ? 'Dejar vacío para conservarla' : '', {
-                          revealable: true, revealed: showFalabellaApiKey, onToggleReveal: () => setShowFalabellaApiKey((value) => !value),
-                        })}
-                      </div>
-                    </section>
+                      {channelView === 'falabella' && (
+                        <section>
+                          <ChannelHeader
+                            title="Falabella"
+                            badge={<SetupBadge ok={falabellaCredentialsReady} okTitle="API Falabella configurada" badTitle="Faltan User ID o API Key" okLabel="Conectado" badLabel="Pendiente" />}
+                            subtitle="Acceso de Seller Center y API."
+                          />
+                          <ChannelGroup title="Seller Center">
+                            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                              {field('Usuario Seller', 'sellerUsername')}
+                              {field('Contraseña Seller', 'sellerPassword', 'password', editing?.hasSellerPassword ? 'Dejar vacío para conservarla' : '', {
+                                revealable: true, revealed: showSellerPassword, onToggleReveal: () => setShowSellerPassword((value) => !value),
+                              })}
+                            </div>
+                          </ChannelGroup>
+                          <ChannelGroup title="API">
+                            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                              {field('User ID API', 'falabellaApiUserId', 'text', 'Integration Management > API')}
+                              {field('API Key', 'falabellaApiKey', 'password', editing?.hasFalabellaCredentials ? 'Dejar vacío para conservarla' : '', {
+                                revealable: true, revealed: showFalabellaApiKey, onToggleReveal: () => setShowFalabellaApiKey((value) => !value),
+                              })}
+                            </div>
+                          </ChannelGroup>
+                          <ChannelGroup title="Comprobantes">
+                            <ChannelSetting title="Emitir automáticamente" hint={falabellaCredentialsReady ? 'Boletas y facturas al recibir el pedido.' : 'Configura la API de Falabella para activarla.'}>
+                              <Switch
+                                checked={channelAutoEmission.falabella}
+                                disabled={loadingBilling || !falabellaCredentialsReady}
+                                onCheckedChange={(checked) => setChannelAutoEmission((current) => ({ ...current, falabella: checked }))}
+                                aria-label="Emitir boletas y facturas automáticamente para Falabella"
+                              />
+                            </ChannelSetting>
+                          </ChannelGroup>
+                        </section>
+                      )}
 
-                    <section className="py-7">
-                      <h3 className="font-medium">Ripley</h3>
-                      <p className="mb-4 text-sm text-muted-foreground">Acceso de Mirakl y logística Seller Center.</p>
-                      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                        {field('Shop ID (opcional)', 'ripleyShopId')}
-                        {field('API Key', 'ripleyApiKey', 'password', editing?.hasRipleyCredentials ? 'Dejar vacío para conservarla' : '', {
-                          revealable: true, revealed: showRipleyApiKey, onToggleReveal: () => setShowRipleyApiKey((value) => !value),
-                        })}
-                        {field('URL de API SVC', 'ripleySvcBaseUrl', 'url', 'https://sellercenter.ripleylabs.com')}
-                        {field('Usuario SVC', 'ripleySvcUsername', 'text', 'svc_limbo')}
-                        {field('Contraseña SVC', 'ripleySvcPassword', 'password', editing?.hasRipleySvcCredentials ? 'Dejar vacío para conservarla' : '', {
-                          revealable: true, revealed: showRipleySvcPassword, onToggleReveal: () => setShowRipleySvcPassword((value) => !value),
-                        })}
-                      </div>
-                      {channelSyncErrors.ripley && <p className="mt-3 text-xs text-destructive">{channelSyncErrors.ripley}</p>}
-                    </section>
+                      {channelView === 'ripley' && (
+                        <section>
+                          <ChannelHeader
+                            title="Ripley"
+                            badge={<SetupBadge ok={ripleyReady} okTitle="Mirakl y SVC configurados" badTitle="Falta la API Key de Mirakl o el acceso SVC" okLabel="Conectado" badLabel="Incompleto" />}
+                            subtitle="Acceso de Mirakl y logística Seller Center."
+                          />
+                          <ChannelGroup title="Mirakl">
+                            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                              {field('Shop ID (opcional)', 'ripleyShopId')}
+                              {field('API Key', 'ripleyApiKey', 'password', editing?.hasRipleyCredentials ? 'Dejar vacío para conservarla' : '', {
+                                revealable: true, revealed: showRipleyApiKey, onToggleReveal: () => setShowRipleyApiKey((value) => !value),
+                              })}
+                            </div>
+                          </ChannelGroup>
+                          <ChannelGroup title="Logística SVC">
+                            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                              <div className="md:col-span-2">{field('URL de API SVC', 'ripleySvcBaseUrl', 'url', 'https://sellercenter.ripleylabs.com')}</div>
+                              {field('Usuario SVC', 'ripleySvcUsername', 'text', 'svc_limbo')}
+                              {field('Contraseña SVC', 'ripleySvcPassword', 'password', editing?.hasRipleySvcCredentials ? 'Dejar vacío para conservarla' : '', {
+                                revealable: true, revealed: showRipleySvcPassword, onToggleReveal: () => setShowRipleySvcPassword((value) => !value),
+                              })}
+                            </div>
+                          </ChannelGroup>
+                          <ChannelGroup title="Comprobantes">
+                            <ChannelSetting title="Emitir automáticamente" hint="Boletas y facturas al recibir el pedido.">
+                              <Switch
+                                checked={channelAutoEmission.ripley}
+                                disabled={loadingBilling}
+                                onCheckedChange={(checked) => setChannelAutoEmission((current) => ({ ...current, ripley: checked }))}
+                                aria-label="Emitir boletas y facturas automáticamente para Ripley"
+                              />
+                            </ChannelSetting>
+                          </ChannelGroup>
+                          {channelSyncErrors.ripley && <p className="mt-3 text-xs text-destructive">{channelSyncErrors.ripley}</p>}
+                        </section>
+                      )}
 
-                    {editing?.id ? (
-                      <section className="pt-7">
-                        <MedusaStoresSection key={editing.id} companyId={editing.id} />
-                      </section>
-                    ) : null}
-                  </div>
-                )}
-
-                {editorSection === 'billing' && (
-                  <div className="mx-auto max-w-3xl">
-                    <h3 className="font-medium">Comprobantes por canal</h3>
-                    <p className="text-sm text-muted-foreground">Define cuándo ZentoFact debe emitir boletas y facturas.</p>
-                    <div className="mt-5 divide-y divide-border border-y border-border">
-                  <div className="flex items-center justify-between gap-4 py-3">
-                    <div>
-                      <p className="text-sm font-medium">Falabella</p>
-                      <p className="text-xs text-muted-foreground">Emitir boletas y facturas automáticamente.</p>
+                      {editing?.id && channelView === 'medusa:new' && (
+                        <AddMedusaStoreForm
+                          key={editing.id}
+                          companyId={editing.id}
+                          onSaved={(storeId) => setChannelView(`medusa:${storeId}`)}
+                          onCancel={medusaStores.length ? () => setChannelView(`medusa:${medusaStores[0].id}`) : undefined}
+                        />
+                      )}
+                      {editing?.id && selectedMedusaStore && (
+                        <MedusaStoreDetail
+                          key={selectedMedusaStore.id}
+                          companyId={editing.id}
+                          store={selectedMedusaStore}
+                          pollingEnabled={medusaQuery.data?.pollingEnabled ?? false}
+                        />
+                      )}
+                      {editing?.id && channelView.startsWith('medusa:') && channelView !== 'medusa:new' && !selectedMedusaStore && (
+                        <p className="text-sm text-muted-foreground">{medusaQuery.isLoading ? 'Cargando tienda…' : 'La tienda ya no está en la lista.'}</p>
+                      )}
+                      {loadingBilling && (channelView === 'falabella' || channelView === 'ripley') && (
+                        <p className="mt-3 inline-flex items-center gap-2 text-xs text-muted-foreground"><Loader2 className="size-3 animate-spin" /> Cargando configuración</p>
+                      )}
                     </div>
-                    <Switch
-                      checked={channelAutoEmission.falabella}
-                      disabled={loadingBilling || !falabellaCredentialsReady}
-                      onCheckedChange={(checked) => setChannelAutoEmission((current) => ({ ...current, falabella: checked }))}
-                      aria-label="Emitir boletas y facturas automáticamente para Falabella"
-                    />
-                  </div>
-                  <div className="flex items-center justify-between gap-4 py-3">
-                    <div>
-                      <p className="text-sm font-medium">Ripley</p>
-                      <p className="text-xs text-muted-foreground">Emitir boletas y facturas automáticamente.</p>
-                    </div>
-                    <Switch
-                      checked={channelAutoEmission.ripley}
-                      disabled={loadingBilling}
-                      onCheckedChange={(checked) => setChannelAutoEmission((current) => ({ ...current, ripley: checked }))}
-                      aria-label="Emitir boletas y facturas automáticamente para Ripley"
-                    />
-                  </div>
-                    </div>
-                    {!falabellaCredentialsReady && <p className="mt-3 text-xs text-muted-foreground">Configura la API de Falabella para activar su emisión automática.</p>}
-                    {loadingBilling && <p className="mt-3 inline-flex items-center gap-2 text-xs text-muted-foreground"><Loader2 className="size-3 animate-spin" /> Cargando configuración</p>}
                   </div>
                 )}
               </div>
