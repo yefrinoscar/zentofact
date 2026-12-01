@@ -218,7 +218,16 @@ function readShipmentErrors(value: unknown): Array<{ id: string | null; message:
 
 export const RIPLEY_SVC_DEFAULT_BASE_URL = 'https://sellercenter.ripleylabs.com';
 
-/** SVC and Mirakl use separate hosts and credentials. */
+export function isMiraklHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === 'mirakl.net' || host.endsWith('.mirakl.net');
+}
+
+/**
+ * SVC and Mirakl use separate hosts and credentials. A Mirakl host pasted into
+ * the SVC field is a known mix-up: fall back to the SVC default instead of
+ * blocking, so SVC credentials never reach Mirakl.
+ */
 export function resolveRipleySvcBaseUrl(value?: string | null): string {
   const raw = String(value || '').trim();
   if (!raw) return RIPLEY_SVC_DEFAULT_BASE_URL;
@@ -229,9 +238,7 @@ export function resolveRipleySvcBaseUrl(value?: string | null): string {
     throw new Error('La URL de SVC Ripley es inválida.');
   }
   if (parsed.protocol !== 'https:') throw new Error('La URL de SVC Ripley debe usar HTTPS.');
-  if (parsed.hostname === 'mirakl.net' || parsed.hostname.endsWith('.mirakl.net')) {
-    throw new Error('La URL de Mirakl no corresponde a SVC. Configura la URL de API entregada por Ripley.');
-  }
+  if (isMiraklHost(parsed.hostname)) return RIPLEY_SVC_DEFAULT_BASE_URL;
   return parsed.origin;
 }
 
