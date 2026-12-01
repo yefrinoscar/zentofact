@@ -57,6 +57,15 @@ export const SYSTEM_FLAGS = {
     requireListings: false,
     docsPath: null,
   },
+  medusa_sync: {
+    key: 'medusa_sync',
+    envVar: 'MEDUSA_SYNC_ENABLED',
+    label: 'Lectura de pedidos de Tiendas Medusa',
+    description: 'Lee cada minuto los pedidos pagados de las Tiendas Medusa conectadas en Empresas → Canales. Apagado, no entran pedidos nuevos; el despacho, los comprobantes y el stock siguen enviándose.',
+    confirmWord: null,
+    requireListings: false,
+    docsPath: '/docs/medusa-channel.md',
+  },
 };
 
 function envBooleanRaw(name) {
@@ -272,6 +281,11 @@ export async function isRipleySyncEnabled(db) {
 
 export async function isMercadoLibreSyncEnabled(db) {
   return (await effectiveFlagState(SYSTEM_FLAGS.mercado_libre_sync, db)).effective;
+}
+
+/** Lectura runtime del poller de Tiendas Medusa. */
+export async function isMedusaSyncEnabled(db) {
+  return (await effectiveFlagState(SYSTEM_FLAGS.medusa_sync, db)).effective;
 }
 
 async function effectiveFlagState(meta, db) {

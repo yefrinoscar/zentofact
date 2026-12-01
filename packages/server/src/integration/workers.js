@@ -3,6 +3,7 @@
 import { processDeliveries } from './deliveries.js';
 import { enqueueAlwaysEmissions, processDocumentCommands } from './document-jobs.js';
 import { flushInventoryChanges, reconcileIntegrationDocuments } from './events.js';
+import { medusaWorkerLoops } from '../medusa/workers.js';
 
 const log = (...args) => console.log('[integracion]', ...args);
 
@@ -42,7 +43,8 @@ export function startIntegrationWorkers() {
       await enqueueAlwaysEmissions((await import('@zentofact/core')).pool);
       await processDocumentCommands();
     }),
+    ...medusaWorkerLoops().map(({ name, intervalMs, work }) => loop(name, intervalMs, work)),
   ];
-  log('activo: webhooks 2s, inventario 5s, comprobantes 30s, emisión/NC 20s.');
+  log('activo: webhooks 2s, inventario 5s, comprobantes 30s, emisión/NC 20s, Medusa pedidos 60s y stock 30s.');
   return timers;
 }

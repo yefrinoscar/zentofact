@@ -273,9 +273,39 @@ async function stockDiscountFailedSummary(db) {
   };
 }
 
+async function medusaStoreIssueSummary(db) {
+  const result = await target(db).query(
+    `with stores as (
+       select a.id, a.company_id from order_channel_accounts a
+       where a.active and a.settings->>'integration' = 'true' and a.settings->>'source' = 'medusa'
+     )
+     select
+       (select count(*)::int from stores s join integration_endpoints e
+          on e.channel_account_id=s.id and e.transport='medusa'
+        where not e.active) as disabled_stores,
+       (select count(*)::int from stores s join integration_endpoints e
+          on e.channel_account_id=s.id and e.transport='medusa'
+        join integration_deliveries d on d.endpoint_id=e.id
+        where d.status='failed' and d.updated_at >= now() - interval '7 days') as failed_deliveries,
+       (select count(*)::int from stores s join orders o on o.channel_account_id=s.id
+        where o.metadata ? 'medusaManualFulfillment' and o.updated_at >= now() - interval '30 days') as manual_orders,
+       (select min(company_id) from stores) as company_id,
+       (select max(d.updated_at) from stores s join integration_endpoints e on e.channel_account_id=s.id and e.transport='medusa'
+        join integration_deliveries d on d.endpoint_id=e.id where d.status in ('failed', 'disabled')) as updated_at`,
+  );
+  const row = result.rows[0] || {};
+  return {
+    disabledStores: Number(row.disabled_stores || 0),
+    failedDeliveries: Number(row.failed_deliveries || 0),
+    manualOrders: Number(row.manual_orders || 0),
+    companyId: row.company_id ? Number(row.company_id) : null,
+    updatedAt: row.updated_at || null,
+  };
+}
+
 async function collectVisibleNotifications(user, db) {
   const userId = requireUserId(user);
-  const [failedEmissions, lowInsumos, overdueBandeja, stockProducts, stockDiscountFailures, stored] = await Promise.all([
+  const [failedEmissions, lowInsumos, overdueBandeja, stockProducts, stockDiscountFailures, medusaIssues, stored] = await Promise.all([
     safeSource('emission', () => failedEmissionSummary(db)),
     safeSource('insumos', () => lowStockInsumos(db)),
     safeSource('bandeja', async () => {
@@ -284,6 +314,7 @@ async function collectVisibleNotifications(user, db) {
     }),
     safeSource('products', () => stockAlertProducts(db)),
     safeSource('stock-discounts', () => stockDiscountFailedSummary(db)),
+    safeSource('medusa', () => medusaStoreIssueSummary(db)),
     safeSource('stored', () => storedNotifications(userId, db)),
   ]);
   const live = collectLiveNotifications({
@@ -292,6 +323,7 @@ async function collectVisibleNotifications(user, db) {
     overdueBandeja: overdueBandeja || { count: 0 },
     stockProducts: stockProducts || [],
     stockDiscountFailures: stockDiscountFailures || { count: 0 },
+    medusaIssues,
   }).map((item) => ({ ...item, href: hrefForItem(item, user) }));
   const scoped = filterNotificationsForUser([...live, ...(stored || [])], user, userHasPermission);
   const stateById = await loadStateById(requireUserId(user), scoped.map((item) => item.id), db);

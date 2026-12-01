@@ -100,6 +100,7 @@ const FLAG_ORDER = [
   'falabella_sync',
   'ripley_sync',
   'mercado_libre_sync',
+  'medusa_sync',
 ];
 
 export default function SystemConfig() {
