@@ -2063,7 +2063,45 @@ export async function runMigrations(pool: Pool): Promise<void> {
   await pool.query(`ALTER TABLE companies DROP COLUMN IF EXISTS modo_produccion`);
   await pool.query(SUNAT_LEDGER_DDL);
   await pool.query(STORE_INTEGRATION_DDL);
+  await pool.query(MEDUSA_CHANNEL_DDL);
 }
+
+// Tiendas Medusa: una cuenta del canal external con settings.source='medusa'.
+// La conexión (URL del backend y clave secreta cifrada) vive en
+// integration_endpoints con transport='medusa', así el outbox existente
+// alimenta la tienda. Estado del poller y SKUs con stock pendiente por cuenta.
+const MEDUSA_CHANNEL_DDL = `
+  ALTER TABLE integration_endpoints ADD COLUMN IF NOT EXISTS transport TEXT NOT NULL DEFAULT 'webhook';
+  DO $$
+  BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'integration_endpoints_transport_check') THEN
+      ALTER TABLE integration_endpoints ADD CONSTRAINT integration_endpoints_transport_check
+        CHECK (transport IN ('webhook', 'medusa'));
+    END IF;
+  END
+  $$;
+
+  CREATE TABLE IF NOT EXISTS medusa_sync_state (
+    channel_account_id BIGINT PRIMARY KEY REFERENCES order_channel_accounts(id) ON DELETE CASCADE,
+    updated_cursor TIMESTAMPTZ,
+    last_poll_at TIMESTAMPTZ,
+    last_sweep_at TIMESTAMPTZ,
+    last_success_at TIMESTAMPTZ,
+    last_error TEXT,
+    last_error_at TIMESTAMPTZ,
+    last_stock_push_at TIMESTAMPTZ,
+    last_reconcile_at TIMESTAMPTZ,
+    stock_error TEXT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+
+  CREATE TABLE IF NOT EXISTS medusa_stock_changes (
+    channel_account_id BIGINT NOT NULL REFERENCES order_channel_accounts(id) ON DELETE CASCADE,
+    product_id BIGINT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (channel_account_id, product_id)
+  );
+`;
 
 // API de integración de tiendas (v1). Llaves por cuenta de canal, endpoints de
 // webhook, outbox de eventos con entregas firmadas e idempotencia del cancel.

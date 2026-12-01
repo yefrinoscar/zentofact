@@ -115,7 +115,8 @@ const integrationWorkers = await import('./integration/workers.js');
 const storeFulfillment = await import('./integration/store-fulfillment.js');
 const storeOrders = await import('./integration/store-orders.js');
 const integrationEvents = await import('./integration/events.js');
-const storeIntegrationAdmin = await import('./integration/admin.js');
+const medusaAccounts = await import('./medusa/accounts.js');
+const medusaStock = await import('./medusa/stock.js');
 
 const app = new Hono();
 
@@ -1539,49 +1540,37 @@ app.post('/companies/:id/mercado-libre/disconnect', requirePermission('companies
   try { return ok(c, await mercadoLibreOauth.disconnectMercadoLibre(c.req.param('id'))); }
   catch (e) { return fail(c, e, Number(e?.status || 400)); }
 });
-// ── Tienda web (API de integración v1): alta y gestión desde Empresas → Canales ──
-function requestOrigin(c) {
-  const first = (value) => String(value || '').split(',')[0].trim();
-  const host = first(c.req.header('x-forwarded-host')) || first(c.req.header('host'));
-  if (!host) return null;
-  const proto = first(c.req.header('x-forwarded-proto')) || new URL(c.req.url).protocol.replace(':', '');
-  return `${proto}://${host}`;
-}
-const storeIntegrationStatus = (e) => Number(e?.status) || (e?.name === 'StoreIntegrationError' ? 400 : 500);
-// URL del API para tiendas: global para la instalación, por eso exige administrador.
-app.put('/store-integration/settings', requirePermission('companies'), requireAdmin(), async (c) => {
-  try {
-    const body = await c.req.json().catch(() => ({}));
-    return ok(c, await storeIntegrationAdmin.saveStoreIntegrationSettings(core.pool, body, {
-      env: process.env,
-      origin: requestOrigin(c),
-      actorId: c.get('user')?.id,
-    }));
-  } catch (e) { return fail(c, e, storeIntegrationStatus(e)); }
+// ── Tiendas Medusa: alta y gestión desde Empresas → Canales (docs/medusa-channel.md) ──
+const medusaStatus = (e) => Number(e?.status) || (['MedusaStoreError', 'UrlGuardError'].includes(e?.name) ? 400 : 500);
+const medusaBody = async (c) => c.req.json().catch(() => ({}));
+app.get('/companies/:id/medusa-stores', requirePermission('companies'), async (c) => {
+  try { return ok(c, await medusaAccounts.listMedusaStores(core.pool, c.req.param('id'))); }
+  catch (e) { return fail(c, e, medusaStatus(e)); }
 });
-app.get('/companies/:id/store-integration', requirePermission('companies'), async (c) => {
-  try { return ok(c, await storeIntegrationAdmin.listStoreIntegrations(core.pool, c.req.param('id'), { origin: requestOrigin(c) })); }
-  catch (e) { return fail(c, e, storeIntegrationStatus(e)); }
+app.post('/companies/:id/medusa-stores', requirePermission('companies'), async (c) => {
+  try { return ok(c, await medusaAccounts.connectMedusaStore(core.pool, c.req.param('id'), await medusaBody(c)), 201); }
+  catch (e) { return fail(c, e, medusaStatus(e)); }
 });
-app.post('/companies/:id/store-integration', requirePermission('companies'), async (c) => {
-  try {
-    const body = await c.req.json().catch(() => ({}));
-    return ok(c, await storeIntegrationAdmin.connectStoreIntegration(core.pool, c.req.param('id'), body, { env: process.env, origin: requestOrigin(c) }), 201);
-  } catch (e) { return fail(c, e, storeIntegrationStatus(e)); }
+// Probar URL + clave antes de guardar (formulario de alta).
+app.post('/companies/:id/medusa-stores/test', requirePermission('companies'), async (c) => {
+  try { return ok(c, await medusaAccounts.testMedusaCredentials(core.pool, c.req.param('id'), await medusaBody(c))); }
+  catch (e) { return fail(c, e, medusaStatus(e)); }
 });
-app.patch('/companies/:id/store-integration/:accountId', requirePermission('companies'), async (c) => {
-  try {
-    const body = await c.req.json().catch(() => ({}));
-    return ok(c, await storeIntegrationAdmin.updateStoreIntegration(core.pool, c.req.param('id'), c.req.param('accountId'), body, { env: process.env }));
-  } catch (e) { return fail(c, e, storeIntegrationStatus(e)); }
+app.patch('/companies/:id/medusa-stores/:accountId', requirePermission('companies'), async (c) => {
+  try { return ok(c, await medusaAccounts.updateMedusaStore(core.pool, c.req.param('id'), c.req.param('accountId'), await medusaBody(c))); }
+  catch (e) { return fail(c, e, medusaStatus(e)); }
 });
-app.post('/companies/:id/store-integration/:accountId/rotate', requirePermission('companies'), async (c) => {
-  try { return ok(c, await storeIntegrationAdmin.rotateStoreIntegration(core.pool, c.req.param('id'), c.req.param('accountId'), { origin: requestOrigin(c) })); }
-  catch (e) { return fail(c, e, storeIntegrationStatus(e)); }
+app.post('/companies/:id/medusa-stores/:accountId/test', requirePermission('companies'), async (c) => {
+  try { return ok(c, await medusaAccounts.testMedusaStore(core.pool, c.req.param('id'), c.req.param('accountId'))); }
+  catch (e) { return fail(c, e, medusaStatus(e)); }
 });
-app.post('/companies/:id/store-integration/:accountId/test', requirePermission('companies'), async (c) => {
-  try { return ok(c, await storeIntegrationAdmin.pingStoreIntegration(core.pool, c.req.param('id'), c.req.param('accountId'))); }
-  catch (e) { return fail(c, e, storeIntegrationStatus(e)); }
+app.post('/companies/:id/medusa-stores/:accountId/stock-preview', requirePermission('companies'), async (c) => {
+  try { return ok(c, await medusaStock.previewMedusaStock(core.pool, c.req.param('id'), c.req.param('accountId'))); }
+  catch (e) { return fail(c, e, medusaStatus(e)); }
+});
+app.post('/companies/:id/medusa-stores/:accountId/disconnect', requirePermission('companies'), async (c) => {
+  try { return ok(c, await medusaAccounts.disconnectMedusaStore(core.pool, c.req.param('id'), c.req.param('accountId'))); }
+  catch (e) { return fail(c, e, medusaStatus(e)); }
 });
 app.post('/companies/:id/test-sunat', requirePermission('companies'), async (c) => {
   try { const { environment } = await c.req.json(); return ok(c, await core.testSunatConnection(Number(c.req.param('id')), environment)); }

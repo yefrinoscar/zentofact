@@ -50,7 +50,11 @@ function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-export function validateStoreOrderPayload(body, externalIdInput) {
+/**
+ * `allowZeroLines`: solo para pedidos de Tiendas Medusa (regalos / 100 % de
+ * descuento). La API propia sigue exigiendo total > 0 por línea.
+ */
+export function validateStoreOrderPayload(body, externalIdInput, { allowZeroLines = false } = {}) {
   const errors = [];
   const push = (path, message) => errors.push({ path, message });
   const externalId = text(externalIdInput, 300);
@@ -127,7 +131,9 @@ export function validateStoreOrderPayload(body, externalIdInput) {
     const discount = item.discount == null ? 0 : money(item.discount);
     if (!(discount >= 0)) push(`${path}.discount`, 'discount debe ser mayor o igual a 0.');
     const total = money(item.total);
-    if (!(total > 0)) push(`${path}.total`, 'total debe ser mayor que 0.');
+    if (allowZeroLines ? !(total >= 0) : !(total > 0)) {
+      push(`${path}.total`, allowZeroLines ? 'total debe ser mayor o igual a 0.' : 'total debe ser mayor que 0.');
+    }
     return {
       id,
       sku: text(item.sku, 300),
@@ -200,9 +206,11 @@ export function validateStoreOrderPayload(body, externalIdInput) {
 }
 
 // Huella de lo que no puede cambiar después de emitir: ítems, montos y datos fiscales.
+// Las líneas con total 0 (regalos de Tiendas Medusa) no van al comprobante y no
+// cuentan: así la huella de pedidos ya emitidos no cambia.
 export function fiscalFingerprint(value) {
   return stableHash({
-    items: value.items.map((item) => ({
+    items: value.items.filter((item) => item.total !== 0).map((item) => ({
       id: item.id,
       sku: item.sku,
       quantity: item.quantity,

@@ -1,7 +1,13 @@
 // Entrega de webhooks (Standard Webhooks v1) desde integration_deliveries.
 // Reintentos: 5s, 5m, 30m, 2h, 5h, 10h, 14h, 20h, 24h. Un 410 desactiva el endpoint.
+// Los endpoints con transport='medusa' no reciben webhooks: medusa/push.js
+// llama al Admin API de la tienda (401/403 desactivan el endpoint; 4xx falla
+// sin reintentos; red, 5xx y 409 siguen el mismo calendario de reintentos).
 
 import { decryptSecret, signWebhook } from './crypto.js';
+import { MedusaApiError } from '../medusa/client.js';
+import { disableMedusaEndpoint } from '../medusa/accounts.js';
+import { runMedusaDelivery } from '../medusa/push.js';
 
 export const RETRY_SCHEDULE_SECONDS = [5, 300, 1800, 7200, 18000, 36000, 50400, 72000, 86400];
 const LEASE_SECONDS = 60;
@@ -65,7 +71,55 @@ function errorText(error) {
   return String(error?.cause?.code || error?.message || error).slice(0, 500);
 }
 
-export async function deliverOne(pool, delivery, { fetchImpl = fetch, now = Date.now() } = {}) {
+async function finishDelivery(pool, delivery, { attempts, statusCode, error, permanent = false }) {
+  const delay = permanent ? null : nextRetryDelaySeconds(attempts);
+  await pool.query(
+    `update integration_deliveries set status=$2, attempts=$3, last_status_code=$4, last_error=$5,
+       next_attempt_at=now() + ($6::int * interval '1 second'), locked_until=null, updated_at=now()
+     where id=$1`,
+    [delivery.id, delay == null ? 'failed' : 'pending', attempts, statusCode, error, delay ?? 0],
+  );
+  return { status: delay == null ? 'failed' : 'pending', statusCode, error, retryInSeconds: delay };
+}
+
+async function deliverToMedusa(pool, delivery, event, endpoint, deps) {
+  const attempts = Number(delivery.attempts) + 1;
+  try {
+    const result = await runMedusaDelivery(pool, event, endpoint, deps);
+    if (result?.reschedule) {
+      // Otra entrega del mismo pedido tiene el lock: se reprograma sin gastar intentos.
+      await pool.query(
+        `update integration_deliveries set next_attempt_at=now() + ($2::int * interval '1 second'), locked_until=null,
+           updated_at=now() where id=$1`,
+        [delivery.id, result.reschedule],
+      );
+      return { status: 'postponed', note: result.note, retryInSeconds: result.reschedule };
+    }
+    await pool.query(
+      `update integration_deliveries set status='delivered', attempts=$2, last_status_code=200, last_error=$3,
+         delivered_at=now(), locked_until=null, updated_at=now() where id=$1`,
+      [delivery.id, attempts, result?.note ? String(result.note).slice(0, 500) : null],
+    );
+    return { status: 'delivered', statusCode: 200, ...result };
+  } catch (caught) {
+    const isApi = caught instanceof MedusaApiError;
+    const statusCode = isApi ? caught.status : null;
+    const error = String(caught?.message || caught).slice(0, 500);
+    if (statusCode === 401 || statusCode === 403) {
+      await disableMedusaEndpoint(pool, endpoint.id, error);
+      await pool.query(
+        `update integration_deliveries set status='disabled', attempts=$2, last_status_code=$3, last_error=$4,
+           locked_until=null, updated_at=now() where id=$1`,
+        [delivery.id, attempts, statusCode, error],
+      );
+      return { status: 'disabled', statusCode, error };
+    }
+    if (!isApi) console.error('[integracion:medusa]', delivery.id, caught?.stack || caught);
+    return finishDelivery(pool, delivery, { attempts, statusCode, error, permanent: isApi && !caught.retryable });
+  }
+}
+
+export async function deliverOne(pool, delivery, { fetchImpl = fetch, now = Date.now(), core, env } = {}) {
   const event = (await pool.query('select * from integration_events where id=$1', [delivery.event_id])).rows[0];
   const endpoint = (await pool.query('select * from integration_endpoints where id=$1', [delivery.endpoint_id])).rows[0];
   if (!event || !endpoint || !endpoint.active) {
@@ -84,6 +138,9 @@ export async function deliverOne(pool, delivery, { fetchImpl = fetch, now = Date
       [delivery.id, DISABLED_ACCOUNT_POSTPONE_SECONDS],
     );
     return { status: 'postponed', error: 'integración desactivada', retryInSeconds: DISABLED_ACCOUNT_POSTPONE_SECONDS };
+  }
+  if (endpoint.transport === 'medusa') {
+    return deliverToMedusa(pool, delivery, event, endpoint, { fetchImpl, core, env });
   }
   const body = webhookBody(event);
   const attempts = Number(delivery.attempts) + 1;
@@ -127,23 +184,16 @@ export async function deliverOne(pool, delivery, { fetchImpl = fetch, now = Date
     );
     return { status: 'disabled', statusCode };
   }
-  const delay = nextRetryDelaySeconds(attempts);
-  await pool.query(
-    `update integration_deliveries set status=$2, attempts=$3, last_status_code=$4, last_error=$5,
-       next_attempt_at=now() + ($6::int * interval '1 second'), locked_until=null, updated_at=now()
-     where id=$1`,
-    [delivery.id, delay == null ? 'failed' : 'pending', attempts, statusCode, error, delay ?? 0],
-  );
-  return { status: delay == null ? 'failed' : 'pending', statusCode, error, retryInSeconds: delay };
+  return finishDelivery(pool, delivery, { attempts, statusCode, error });
 }
 
-export async function processDeliveries({ db, limit = 20, fetchImpl, now } = {}) {
+export async function processDeliveries({ db, limit = 20, fetchImpl, now, core, env } = {}) {
   const pool = db || (await loadCore()).pool;
   const deliveries = await claimDeliveries(pool, limit);
   const results = [];
   for (const delivery of deliveries) {
     try {
-      results.push(await deliverOne(pool, delivery, { fetchImpl, now }));
+      results.push(await deliverOne(pool, delivery, { fetchImpl, now, core, env }));
     } catch (error) {
       console.error('[integracion:webhooks]', delivery.id, error?.message || error);
     }

@@ -1,5 +1,6 @@
 // Cliente HTTP del frontend web. Vite redirige el API al backend manteniendo
 // las cookies bajo el mismo origen del navegador.
+import type { MedusaConnectInput, MedusaProbe, MedusaStockPreview, MedusaStore, MedusaStorePatch, MedusaStoresResponse } from './medusa-stores';
 import { ApiError, apiErrorFromResponse } from './api-error';
 import { clearClientStorageOnLogout, forceReauthAndReload } from './clearClientStorage';
 import type { StoreLabelSelection } from './shalom-label';
@@ -811,20 +812,20 @@ const apiHttp = {
   getMercadoLibreStatus: (companyId?: number) => req(`/integrations/mercado-libre/status${qs({ companyId })}`),
   mercadoLibreConnectUrl: (companyId: number) => `/integrations/mercado-libre/${companyId}/connect`,
   disconnectMercadoLibre: (companyId: number) => req(`/companies/${companyId}/mercado-libre/disconnect`, { method: 'POST' }),
-  // Tienda web (API de integración v1)
-  listStoreIntegrations: (companyId: number) => req(`/companies/${companyId}/store-integration`),
-  connectStoreIntegration: (companyId: number, data: { webhookUrl: string; issuanceMode?: 'on_request' | 'always'; displayName?: string }) =>
-    req(`/companies/${companyId}/store-integration`, { method: 'POST', body: JSON.stringify(data) }),
-  updateStoreIntegration: (companyId: number, accountId: number, data: {
-    webhookUrl?: string; issuanceMode?: 'on_request' | 'always'; creditNoteOnCancel?: 'auto' | 'manual'; active?: boolean; displayName?: string;
-  }) => req(`/companies/${companyId}/store-integration/${accountId}`, { method: 'PATCH', body: JSON.stringify(data) }),
-  rotateStoreIntegration: (companyId: number, accountId: number) =>
-    req(`/companies/${companyId}/store-integration/${accountId}/rotate`, { method: 'POST' }),
-  testStoreIntegration: (companyId: number, accountId: number) =>
-    req(`/companies/${companyId}/store-integration/${accountId}/test`, { method: 'POST' }),
-  // URL del API para tiendas: global para la instalación (solo administrador). null la borra.
-  updateStoreIntegrationSettings: (data: { publicApiUrl: string | null }) =>
-    req<{ apiUrl: string; apiUrlSource: 'saved' | 'railway' | 'request' }>('/store-integration/settings', { method: 'PUT', body: JSON.stringify(data) }),
+  // Tiendas Medusa (Empresas → Canales)
+  listMedusaStores: (companyId: number) => req<MedusaStoresResponse>(`/companies/${companyId}/medusa-stores`),
+  testMedusaCredentials: (companyId: number, data: { backendUrl: string; apiKey: string }) =>
+    req<MedusaProbe>(`/companies/${companyId}/medusa-stores/test`, { method: 'POST', body: JSON.stringify(data) }),
+  connectMedusaStore: (companyId: number, data: MedusaConnectInput) =>
+    req<{ store: MedusaStore }>(`/companies/${companyId}/medusa-stores`, { method: 'POST', body: JSON.stringify(data) }),
+  updateMedusaStore: (companyId: number, accountId: number, data: MedusaStorePatch) =>
+    req<{ store: MedusaStore }>(`/companies/${companyId}/medusa-stores/${accountId}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  testMedusaStore: (companyId: number, accountId: number) =>
+    req<{ probe: MedusaProbe; store: MedusaStore }>(`/companies/${companyId}/medusa-stores/${accountId}/test`, { method: 'POST' }),
+  previewMedusaStock: (companyId: number, accountId: number) =>
+    req<MedusaStockPreview>(`/companies/${companyId}/medusa-stores/${accountId}/stock-preview`, { method: 'POST' }),
+  disconnectMedusaStore: (companyId: number, accountId: number) =>
+    req<{ store: MedusaStore }>(`/companies/${companyId}/medusa-stores/${accountId}/disconnect`, { method: 'POST' }),
   testSunatConnection: (id: number, environment: 'beta' | 'produccion') => req(`/companies/${id}/test-sunat`, { method: 'POST', body: JSON.stringify({ environment }) }),
   // Empresa activa: estado del cliente (localStorage en web)
   getActiveCompanyId: async () => { const v = localStorage.getItem('activeCompanyId'); return v ? Number(v) : null; },

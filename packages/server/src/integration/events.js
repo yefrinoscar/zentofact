@@ -31,6 +31,14 @@ export function documentTransitions(documents, previous) {
     const before = previous.get(doc.id) || null;
     if (doc.kind === 'credit_note') {
       if (before !== doc.status) states.push({ key: doc.id, status: doc.status });
+      // La nota de crédito aceptada (total o parcial) se publica como documento
+      // propio con `affects`; el original pasa a voided solo si la nota anula (01).
+      if (doc.status === 'accepted' && before !== 'accepted') {
+        events.push({
+          type: 'document.accepted',
+          data: { documentId: doc.id, kind: doc.kind, number: doc.number, affects: doc.affects || null },
+        });
+      }
       if (doc.status === 'accepted' && before !== 'accepted' && doc.cancels && doc.affects) {
         events.push({
           type: 'document.voided',
@@ -154,7 +162,8 @@ export async function reconcileIntegrationDocuments({ db, limit = 50 } = {}) {
 // ── Inventario: un evento por SKU por ráfaga ──
 // El trigger marca el producto; aquí se espera a que la ráfaga se calme
 // (quietMs) o a que pase maxWaitMs, y se publica un inventory.updated por SKU
-// a cada cuenta con integración activa.
+// a cada cuenta con integración activa (API propia). Para las tiendas Medusa
+// con stock activo se anota el producto en medusa_stock_changes.
 export async function flushInventoryChanges({ db, quietMs = 3_000, maxWaitMs = 15_000, limit = 200 } = {}) {
   const pool = db || (await loadCore()).pool;
   const client = typeof pool.connect === 'function' ? await pool.connect() : pool;
@@ -175,8 +184,19 @@ export async function flushInventoryChanges({ db, quietMs = 3_000, maxWaitMs = 1
     )).rows.map((row) => Number(row.product_id));
     let published = 0;
     if (changed.length) {
+      // Las tiendas Medusa no reciben inventory.updated: su stock lo empuja
+      // medusa/stock.js por lotes, solo con stockSync='on'.
+      await client.query(
+        `insert into medusa_stock_changes (channel_account_id, product_id)
+         select a.id, p.id from order_channel_accounts a cross join unnest($1::bigint[]) as p(id)
+         where a.active and a.settings->>'integration' = 'true' and a.settings->>'source' = 'medusa'
+           and a.settings->>'stockSync' = 'on'
+         on conflict (channel_account_id, product_id) do update set changed_at = now()`,
+        [changed],
+      );
       const accounts = (await client.query(
-        `select id from order_channel_accounts where active and settings->>'integration' = 'true'`,
+        `select id from order_channel_accounts where active and settings->>'integration' = 'true'
+           and coalesce(settings->>'source', '') <> 'medusa'`,
       )).rows.map((row) => Number(row.id));
       const products = (await client.query(
         `select p.main_sku,

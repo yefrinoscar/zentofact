@@ -220,7 +220,9 @@ async function hasActiveDocument(db, row) {
  * comprobantes). Versionado por updatedAt.
  */
 export async function upsertStoreOrder(account, externalIdInput, body, db) {
-  const { errors, value } = validateStoreOrderPayload(body, externalIdInput);
+  const { errors, value } = validateStoreOrderPayload(body, externalIdInput, {
+    allowZeroLines: account.settings?.source === 'medusa',
+  });
   if (errors.length) throw validationProblem(errors);
   const settings = storeSettings(account);
   return withTransaction(db, async (client) => {

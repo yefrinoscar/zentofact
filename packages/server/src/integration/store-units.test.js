@@ -183,7 +183,7 @@ test('mapea el avance de despacho al contrato', () => {
   assert.equal(parseDocumentKey('../x'), null);
 });
 
-test('eventos de comprobante: emitido, aceptado, rechazado y anulado por nota de crédito', () => {
+test('eventos de comprobante: emitido, aceptado, rechazado, nota de crédito aceptada y anulado', () => {
   const issued = documentTransitions([{ id: 'boleta:1', kind: 'boleta', number: 'B001-1', status: 'issued' }], new Map());
   assert.deepEqual(issued.events.map((event) => event.type), ['document.issued']);
   const accepted = documentTransitions([{ id: 'boleta:1', kind: 'boleta', number: 'B001-1', status: 'accepted' }], new Map([['boleta:1', 'issued']]));
@@ -197,7 +197,13 @@ test('eventos de comprobante: emitido, aceptado, rechazado y anulado por nota de
     { id: 'credit_note:9', kind: 'credit_note', number: 'BC01-9', status: 'accepted', affects: 'boleta:1', cancels: true },
     { id: 'credit_note:10', kind: 'credit_note', number: 'BC01-10', status: 'accepted', affects: 'boleta:2', cancels: false },
   ], new Map([['boleta:1', 'accepted'], ['credit_note:9', 'issued']]));
-  assert.deepEqual(voided.events, [{ type: 'document.voided', data: { documentId: 'boleta:1', creditNoteId: 'credit_note:9', number: 'BC01-9' } }]);
+  // Toda nota de crédito aceptada (total o parcial) se publica con `affects`;
+  // solo la que anula (01) publica además document.voided del original.
+  assert.deepEqual(voided.events, [
+    { type: 'document.accepted', data: { documentId: 'credit_note:9', kind: 'credit_note', number: 'BC01-9', affects: 'boleta:1' } },
+    { type: 'document.voided', data: { documentId: 'boleta:1', creditNoteId: 'credit_note:9', number: 'BC01-9' } },
+    { type: 'document.accepted', data: { documentId: 'credit_note:10', kind: 'credit_note', number: 'BC01-10', affects: 'boleta:2' } },
+  ]);
   const unchanged = documentTransitions([{ id: 'boleta:1', kind: 'boleta', number: 'B001-1', status: 'accepted' }], new Map([['boleta:1', 'accepted']]));
   assert.deepEqual(unchanged.events, []);
   assert.deepEqual(unchanged.states, []);

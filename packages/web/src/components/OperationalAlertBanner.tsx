@@ -18,6 +18,7 @@ const BANNER_PRIORITY: Record<OperatorNotification['kind'], number> = {
   product_sold_out: 4,
   product_low_stock: 5,
   marketplace_mutation: 6,
+  medusa_store_issue: 2,
 };
 
 // Franja compacta de una sola línea: resume los avisos críticos sin leer sin

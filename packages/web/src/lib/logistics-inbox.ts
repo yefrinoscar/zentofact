@@ -12,6 +12,11 @@ export function isOwnStoreChannel(code?: string | null) {
 export function isStoreApiOrder(order: { channelCode?: string | null }) {
   return String(order.channelCode || '').trim().toLowerCase() === 'external';
 }
+/** Pedido de una Tienda Medusa: el API arma el canal como «Tienda Medusa · {tienda}». */
+export function isMedusaChannelName(name?: string | null) {
+  return String(name || '').startsWith('Tienda Medusa');
+}
+
 export type LogisticsUrgency = 'overdue' | 'today' | 'tomorrow' | 'later';
 
 export const DEFAULT_BANDEJA_URGENCY: LogisticsUrgency | null = null;

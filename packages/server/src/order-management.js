@@ -253,7 +253,7 @@ const ACCOUNT_RETURNING = `
 
 async function accountWithChannel(db, accountId, options) {
   const result = await db.query(
-    `select a.*, ch.code as channel_code, ch.name as channel_name
+    `select a.*, ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name
      from order_channel_accounts a
      join order_channels ch on ch.id=a.channel_id
      where a.id=$1`,
@@ -401,7 +401,7 @@ export async function listOrderChannelAccounts(filters = {}, db) {
     where.push(`a.active=$${values.length}`);
   }
   const result = await target.query(
-    `select a.*, ch.code as channel_code, ch.name as channel_name
+    `select a.*, ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name
      from order_channel_accounts a
      join order_channels ch on ch.id=a.channel_id
      ${where.length ? `where ${where.join(' and ')}` : ''}
@@ -1136,7 +1136,7 @@ export async function listOrders(filters = {}, db) {
   const orderBy = orderListSort(filters.sortBy, filters.sortDir);
   values.push(limit, offset);
   const result = await target.query(
-    `select o.*, ch.code as channel_code, ch.name as channel_name,
+    `select o.*, ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name,
        a.display_name as channel_account_name,
        ${ORDER_CREATOR_SELECT},
        ${salesOnly ? `${SALESPERSON_COMMISSION_SQL} as commission,` : ''}
@@ -1174,7 +1174,7 @@ export async function summarizeOrders(filters = {}, db) {
   const target = db || (await loadCore()).pool;
   const { values, where } = orderListConditions(filters, { includeChannel: false, includeFulfillment: false });
   const result = await target.query(
-    `select ch.code as channel_code, ch.name as channel_name, o.fulfillment_status,
+    `select ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name, o.fulfillment_status,
        count(*)::int as orders_count,
        coalesce(sum(o.total) filter (where o.order_status not in ('cancelled', 'failed')
          and o.payment_status not in ('refunded', 'failed')
@@ -1341,7 +1341,7 @@ export async function listCanceledOrders(filters = {}, db) {
          o.provider_updated_at,
          o.updated_at
        ) as changed_at,
-       ch.code as channel_code, ch.name as channel_name,
+       ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name,
        c.nombre_comercial, c.nombre, c.razon_social,
        b.id as boleta_id, b.numero_completo as boleta_numero, b.estado_sunat as boleta_estado,
        f.id as factura_id, f.numero_completo as factura_numero, f.estado_sunat as factura_estado,
@@ -1877,7 +1877,7 @@ export async function getOrder(orderId, db) {
   const id = positiveInt(orderId, 'orderId');
   const [orderResult, itemsResult, eventsResult, snapshotsResult] = await Promise.all([
     target.query(
-      `select o.*, ch.code as channel_code, ch.name as channel_name,
+      `select o.*, ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name,
          a.display_name as channel_account_name,
          ${ORDER_CREATOR_SELECT}
        from orders o
@@ -2018,7 +2018,7 @@ export async function updateOrderPayment(orderId, input = {}, db) {
     : null;
 
   const current = await target.query(
-    `select o.*, ch.code as channel_code, ch.name as channel_name,
+    `select o.*, ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name,
        a.display_name as channel_account_name
      from orders o
      join order_channel_accounts a on a.id=o.channel_account_id
@@ -2152,7 +2152,7 @@ export async function updateManualOrder(orderId, input = {}, db) {
 async function updateManualOrderWithDb(orderId, input, db) {
   const id = positiveInt(orderId, 'orderId');
   const currentResult = await db.query(
-    `select o.*, ch.code as channel_code, ch.name as channel_name,
+    `select o.*, ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name,
        a.display_name as channel_account_name
      from orders o
      join order_channel_accounts a on a.id=o.channel_account_id
@@ -2363,8 +2363,8 @@ export class OrderAlreadyShippedError extends Error {
 async function cancelOwnStoreOrderWithDb(orderId, input, db, options) {
   const id = positiveInt(orderId, 'orderId');
   const existing = (await db.query(
-    `select o.*, ch.code as channel_code, ch.name as channel_name,
-       a.display_name as channel_account_name
+    `select o.*, ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name,
+       a.display_name as channel_account_name, a.settings->>'source' as channel_account_source
      from orders o
      join order_channel_accounts a on a.id=o.channel_account_id
      join order_channels ch on ch.id=a.channel_id
@@ -2373,6 +2373,8 @@ async function cancelOwnStoreOrderWithDb(orderId, input, db, options) {
   )).rows[0];
   if (!existing) return null;
   if (!options.channels.includes(existing.channel_code)) {
+    // Tienda Medusa: la cancelación y el reembolso son de la tienda; llegan con la lectura de pedidos.
+    if (existing.channel_account_source === 'medusa') throw new Error('Cancela y reembolsa en la tienda.');
     throw new Error('Solo se pueden cancelar pedidos de tienda.');
   }
   if (existing.order_status === 'cancelled' || existing.fulfillment_status === 'cancelled') {
