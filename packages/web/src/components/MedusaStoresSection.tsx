@@ -103,7 +103,7 @@ function AddStoreForm({ companyId, onDone }: { companyId: number; onDone: () => 
       <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2">
         <label className="text-sm">
           <FieldLabel>URL del backend</FieldLabel>
-          <Input value={backendUrl} placeholder="https://mi-tienda-medusa.up.railway.app" inputMode="url" onChange={(event) => credentialsChanged(setBackendUrl)(event.target.value)} />
+          <Input value={backendUrl} placeholder="https://app.mi-tienda.pe" inputMode="url" onChange={(event) => credentialsChanged(setBackendUrl)(event.target.value)} />
         </label>
         <label className="text-sm">
           <FieldLabel>Clave secreta</FieldLabel>

@@ -124,7 +124,7 @@ export function validateWebhookUrl(value, env = process.env) {
 export async function validateBackendUrl(value, { env = process.env, lookup } = {}) {
   const label = 'La URL del backend';
   const raw = String(value || '').trim();
-  const url = checkPublicUrl(raw, { env, label, example: 'https://mi-tienda-medusa.up.railway.app', maxLength: 300 });
+  const url = checkPublicUrl(raw, { env, label, example: 'https://app.mi-tienda.pe', maxLength: 300 });
   if (url.search || url.hash || raw.includes('?') || raw.includes('#')) {
     throw new UrlGuardError(`${label} no puede llevar parámetros (?) ni fragmentos (#).`);
   }
