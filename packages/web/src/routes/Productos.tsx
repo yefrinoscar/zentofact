@@ -65,6 +65,7 @@ import {
 import {
   CatalogFilters,
   CATALOG_SORT_REQUESTS,
+  DEFAULT_CATALOG_STATUS,
   type CatalogSort,
   type CatalogStatusFilter,
   type InventoryStatusFilter,
@@ -595,7 +596,7 @@ export default function Productos() {
   const [offset, setOffset] = useState(0);
   const [search, setSearch] = useState('');
   const [submittedSearch, setSubmittedSearch] = useState('');
-  const [status, setStatus] = useState<CatalogStatusFilter>('all');
+  const [status, setStatus] = useState<CatalogStatusFilter>(DEFAULT_CATALOG_STATUS);
   const [inventoryStatus, setInventoryStatus] = useState<InventoryStatusFilter>('all');
   const [publicationStatus, setPublicationStatus] = useState<PublicationStatusFilter>('all');
   const [sellerCoverage, setSellerCoverage] = useState<SellerCoverageFilter>('all');
@@ -1278,7 +1279,7 @@ export default function Productos() {
   };
 
   const clearFilters = () => {
-    setStatus('all');
+    setStatus(DEFAULT_CATALOG_STATUS);
     setInventoryStatus('all');
     setPublicationStatus('all');
     setSellerCoverage('all');

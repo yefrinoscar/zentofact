@@ -17,6 +17,9 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 export type CatalogStatusFilter = 'active' | 'inactive' | 'archived' | 'all';
+
+// El catálogo abre solo con productos activos; los demás estados se eligen a mano.
+export const DEFAULT_CATALOG_STATUS: CatalogStatusFilter = 'active';
 export type InventoryStatusFilter = 'all' | 'inStock' | 'lowStock' | 'outOfStock';
 export type PublicationStatusFilter = 'all' | 'published' | 'unpublished';
 export type SellerCoverageFilter = 'all' | 'none' | 'single' | 'multiple';
@@ -143,7 +146,7 @@ export function CatalogFilters({
   const filteredCompanies = sellerNeedle
     ? companies.filter((company) => normalizedSearch(company.name).includes(sellerNeedle))
     : companies;
-  const activeFilterCount = Number(status !== 'all')
+  const activeFilterCount = Number(status !== DEFAULT_CATALOG_STATUS)
     + Number(inventoryStatus !== 'all')
     + Number(publicationStatus !== 'all')
     + Number(sellerCoverage !== 'all')
@@ -304,7 +307,7 @@ export function CatalogFilters({
           </DropdownMenuContent>
         </DropdownMenu>
 
-        {status !== 'all' && <AppliedFilter label="Estado del producto" value={STATUS_LABELS[status]} onRemove={() => onStatusChange('all')} />}
+        {status !== DEFAULT_CATALOG_STATUS && <AppliedFilter label="Estado del producto" value={STATUS_LABELS[status]} onRemove={() => onStatusChange(DEFAULT_CATALOG_STATUS)} />}
         {inventoryStatus !== 'all' && <AppliedFilter label="Inventario" value={INVENTORY_LABELS[inventoryStatus]} onRemove={() => onInventoryStatusChange('all')} />}
         {publicationStatus !== 'all' && <AppliedFilter label="Publicación" value={PUBLICATION_LABELS[publicationStatus]} onRemove={() => onPublicationStatusChange('all')} />}
         {companyIds.length > 0 && <AppliedFilter label="Seller" operator="es cualquiera de" value={sellerSummary} onRemove={() => onCompanyIdsChange([])} />}
