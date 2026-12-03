@@ -18,6 +18,7 @@ import {
   isMedusaChannelName,
 } from '../lib/logistics-inbox';
 import { StoreStepButton } from '../components/StoreStepButton';
+import { storeBrandLabel } from '../lib/store-channel';
 import {
   ChannelMark, CopyableOrderNumber, ProductThumb, ProductImageLightbox, QuantityTag, ShalomTag, StoreDocumentButton,
   type BandejaView, type LogisticsOrder,
@@ -193,7 +194,7 @@ export function BandejaOperativa({ view, error, busy, layout = '1', resetKey }: 
                         <div className="hidden sm:block">{view.stage !== 'shipped' && !isChecklist && <SelectionBox checked={selectable && selected.has(order.id)} disabled={locked || !selectable || (isPending && !view.canDispatch)} label={`Seleccionar pedido ${order.externalOrderNumber}`} onChange={() => toggle(order)} />}</div>
                         <div className="min-w-0 self-start pt-1">
                           <CopyableOrderNumber value={order.externalOrderNumber} />
-                          <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground"><ChannelMark code={order.channelCode} name={order.channelName} className="size-4" /><span className="line-clamp-2">{sellerShortName(order.companyName)}{isMedusaChannelName(order.channelName) ? ` · ${order.channelName}` : ''}</span></div>
+                          <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground"><ChannelMark code={order.channelCode} name={order.channelName} storeBrand={order.storeBrand} className="size-4" /><span className="line-clamp-2">{sellerShortName(order.companyName)}{storeBrandLabel(order) ? ` · ${storeBrandLabel(order)}` : isMedusaChannelName(order.channelName) ? ` · ${order.channelName}` : ''}</span></div>
                           {isShalomShipment(order) && <ShalomTag className="mt-1.5" />}
                           <StoreDocumentButton order={order} view={view} />
                         </div>

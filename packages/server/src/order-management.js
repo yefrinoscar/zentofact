@@ -6,6 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { MARKETPLACE_RAW_IMAGE_SQL } from './catalog/item-image.js';
 import { stockPhase } from './catalog/stock-phase.js';
 import { applyInventoryMovement, applyInventoryPendingReturn } from './catalog/inventory-service.js';
+import { STORE_BRAND_SQL, isStoreBrandCode } from './store-brand.js';
 
 export const DOCUMENT_REQUIREMENTS = ['disabled', 'optional', 'required'];
 export const DOCUMENT_TYPE_POLICIES = ['automatic', 'boleta', 'factura', 'customer_choice'];
@@ -547,6 +548,7 @@ function normalizeOrderRow(row) {
     channelCode: row.channel_code,
     channelName: row.channel_name,
     channelAccountName: row.channel_account_name,
+    storeBrand: row.store_brand || null,
     externalOrderId: row.external_order_id,
     externalOrderNumber: row.external_order_number,
     orderStatus: row.order_status,
@@ -1073,8 +1075,10 @@ function orderListConditions(filters, { includeChannel = true, includeFulfillmen
     where.push(`o.channel_account_id=$${values.length}`);
   }
   if (includeChannel && filters.channelCode) {
-    values.push(channelCode(filters.channelCode));
-    where.push(`ch.code=$${values.length}`);
+    // limbo / reset son tiendas web (canal external) y filtran por su marca.
+    const code = channelCode(filters.channelCode);
+    values.push(code);
+    where.push(isStoreBrandCode(code) ? `${STORE_BRAND_SQL}=$${values.length}` : `ch.code=$${values.length}`);
   }
   if (filters.orderStatus) {
     values.push(enumValue(filters.orderStatus, ORDER_STATUSES, 'orderStatus'));
@@ -1138,6 +1142,7 @@ export async function listOrders(filters = {}, db) {
   const result = await target.query(
     `select o.*, ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name,
        a.display_name as channel_account_name,
+       ${STORE_BRAND_SQL} as store_brand,
        ${ORDER_CREATOR_SELECT},
        ${salesOnly ? `${SALESPERSON_COMMISSION_SQL} as commission,` : ''}
        ${withItems ? 'lines.items,' : ''}
@@ -1175,6 +1180,7 @@ export async function summarizeOrders(filters = {}, db) {
   const { values, where } = orderListConditions(filters, { includeChannel: false, includeFulfillment: false });
   const result = await target.query(
     `select ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name, o.fulfillment_status,
+       ${STORE_BRAND_SQL} as store_brand,
        count(*)::int as orders_count,
        coalesce(sum(o.total) filter (where o.order_status not in ('cancelled', 'failed')
          and o.payment_status not in ('refunded', 'failed')
@@ -1185,13 +1191,14 @@ export async function summarizeOrders(filters = {}, db) {
      left join companies c on c.id=o.company_id
      ${ORDER_CREATOR_JOIN}
      ${where.length ? `where ${where.join(' and ')}` : ''}
-     group by ch.code, ch.name, o.fulfillment_status`,
+     group by 1, 2, 3, 4`,
     values,
   );
   return {
     groups: result.rows.map((row) => ({
       channelCode: row.channel_code,
       channelName: row.channel_name,
+      storeBrand: row.store_brand || null,
       fulfillmentStatus: row.fulfillment_status,
       ordersCount: Number(row.orders_count || 0),
       salesTotal: Number(row.sales_total || 0),
@@ -1879,10 +1886,12 @@ export async function getOrder(orderId, db) {
     target.query(
       `select o.*, ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name,
          a.display_name as channel_account_name,
+         ${STORE_BRAND_SQL} as store_brand,
          ${ORDER_CREATOR_SELECT}
        from orders o
        join order_channel_accounts a on a.id=o.channel_account_id
        join order_channels ch on ch.id=a.channel_id
+       left join companies c on c.id=o.company_id
        ${ORDER_CREATOR_JOIN}
        where o.id=$1`,
       [id],

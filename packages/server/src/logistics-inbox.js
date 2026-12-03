@@ -11,9 +11,14 @@ import { enqueueRipleyStockJob, remapPersistedRipleyReadyOrders } from './order-
 import { isRipleySyncEnabled } from './system-config.js';
 import { providerFetch } from './provider-request.js';
 import { ripleyApiUrl } from './ripley-api-url.js';
+import { STORE_BRAND_SQL, isStoreBrandCode } from './store-brand.js';
 
 const STAGES = new Set(['pending', 'ready', 'shipped']);
 const CHANNELS = new Set(['falabella', 'ripley', 'mercado_libre', 'manual']);
+// Filtros de tienda web (limbo.pe, reset.pe): canal external separado por marca.
+const FILTER_CHANNELS = new Set([...CHANNELS, 'limbo', 'reset']);
+// «Tienda» en el filtro: ventas manuales y pedidos web que no son de una marca conocida.
+const TIENDA_FILTER_SQL = `(ch.code = 'manual' or (ch.code = 'external' and ${STORE_BRAND_SQL} is null))`;
 // Canales propios de la tienda: venta manual y pedidos de la tienda web (API).
 // En la bandeja se muestran juntos como "Tienda".
 export const OWN_STORE_CHANNELS = ['manual', 'external'];
@@ -70,7 +75,7 @@ export function parseLogisticsInboxFilters(input = {}) {
   if (!STAGES.has(stage)) throw new Error('Etapa de pedido inválida.');
 
   const channelCode = String(input.channelCode || '').trim().toLowerCase();
-  if (channelCode && !CHANNELS.has(channelCode)) throw new Error('Canal inválido.');
+  if (channelCode && !FILTER_CHANNELS.has(channelCode)) throw new Error('Canal inválido.');
 
   const urgency = String(input.urgency || '').trim().toLowerCase();
   if (urgency && !URGENCIES.has(urgency)) throw new Error('Prioridad inválida.');
@@ -87,9 +92,13 @@ export function parseLogisticsInboxFilters(input = {}) {
   };
 }
 
+// Clave del filtro de plazo para pedidos propios sin fecha prometida.
+export const UNDATED_DEADLINE_KEY = 'sin-plazo';
+
 function parseDeadlineDate(value) {
   const text = String(value || '').trim();
   if (!text) return null;
+  if (text === UNDATED_DEADLINE_KEY) return text;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) throw new Error('Fecha inválida.');
   const [year, month, day] = text.split('-').map(Number);
   const parsed = new Date(Date.UTC(year, month - 1, day));
@@ -189,6 +198,7 @@ function normalizeInboxOrder(row) {
     channelCode: row.channel_code,
     channelName: row.channel_name,
     channelAccountName: row.channel_account_name,
+    storeBrand: row.store_brand || null,
     externalOrderId: row.external_order_id,
     externalOrderNumber: row.external_order_number,
     orderStatus: row.order_status,
@@ -278,7 +288,10 @@ function whereClause(filters, values, { forStage, ignoreDeadline } = {}) {
     where.push(`o.company_id=$${values.length}`);
   }
   if (filters.channelCode === 'manual') {
-    where.push(OWN_STORE_SQL);
+    where.push(TIENDA_FILTER_SQL);
+  } else if (isStoreBrandCode(filters.channelCode)) {
+    values.push(filters.channelCode);
+    where.push(`${STORE_BRAND_SQL}=$${values.length}`);
   } else if (filters.channelCode) {
     values.push(filters.channelCode);
     where.push(`ch.code=$${values.length}`);
@@ -315,6 +328,8 @@ function whereClause(filters, values, { forStage, ignoreDeadline } = {}) {
         where.push(WORKING_QUEUE_SQL);
       } else if (filters.urgency === 'overdue') {
         where.push(`(${URGENCY_SQL.overdue})`);
+      } else if (filters.deadline === UNDATED_DEADLINE_KEY) {
+        where.push(`(${MANUAL_UNDATED_SQL})`);
       } else if (filters.deadline) {
         values.push(filters.deadline);
         where.push(`(o.promised_shipping_at at time zone '${LIMA}')::date = $${values.length}::date`);
@@ -444,6 +459,7 @@ export async function listLogisticsInbox(filtersInput = {}, db, options = {}) {
        o.created_at, o.updated_at,
        ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name,
        a.display_name as channel_account_name,
+       ${STORE_BRAND_SQL} as store_brand,
        coalesce(nullif(c.nombre_comercial, ''), nullif(c.nombre, ''), c.razon_social, 'Tienda') as company_name,
        nullif(trim(c.direccion), '') as warehouse_address,
        (nullif(trim(c.ripley_svc_username), '') is not null
@@ -498,6 +514,8 @@ export async function listLogisticsInbox(filtersInput = {}, db, options = {}) {
       falabella: true,
       ripley: ripleyEnabled,
       mercado_libre: true,
+      limbo: true,
+      reset: true,
       manual: true,
     },
     counts: {
@@ -512,7 +530,7 @@ export async function listLogisticsInbox(filtersInput = {}, db, options = {}) {
         later: Number(counts.later_count || 0),
       },
       dates: (dateResult.rows || []).map((row) => ({
-        date: String(row.date),
+        date: row.date == null ? UNDATED_DEADLINE_KEY : String(row.date),
         count: Number(row.count || 0),
       })),
     },
@@ -610,6 +628,7 @@ async function loadPrintOrders(orderIds, db) {
        o.created_at, o.updated_at,
        ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name,
        a.display_name as channel_account_name,
+       ${STORE_BRAND_SQL} as store_brand,
        coalesce(nullif(c.nombre_comercial, ''), nullif(c.nombre, ''), c.razon_social, 'Tienda') as company_name,
        nullif(trim(c.direccion), '') as warehouse_address,
        (nullif(trim(c.ripley_svc_username), '') is not null

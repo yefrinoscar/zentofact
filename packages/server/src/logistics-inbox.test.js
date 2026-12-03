@@ -53,7 +53,8 @@ test('la impresión pide ids concretos y tope', () => {
 });
 
 class InboxDb {
-  constructor() {
+  constructor(dateRows = [{ date: '2026-09-08', count: 2 }]) {
+    this.dateRows = dateRows;
     this.queries = [];
   }
 
@@ -73,7 +74,7 @@ class InboxDb {
       return { rows: [{ pending_count: 2, ready_count: 1, ready_unprinted_count: 1, shipped_count: 0 }] };
     }
     if (compact.includes('as date') && compact.includes('group by 1')) {
-      return { rows: [{ date: '2026-09-08', count: 2 }] };
+      return { rows: this.dateRows };
     }
     return {
       rows: [{
@@ -427,6 +428,20 @@ test('filtra por una fecha concreta de plazo', async () => {
   assert.deepEqual(result.counts.dates, [{ date: '2026-09-08', count: 2 }]);
   assert.throws(() => parseLogisticsInboxFilters({ deadline: '08-09' }), /Fecha/);
   assert.throws(() => parseLogisticsInboxFilters({ deadline: '2026-13-40' }), /Fecha/);
+});
+
+test('los pedidos propios sin fecha cuentan como «sin-plazo», nunca como "null"', async () => {
+  const db = new InboxDb([{ date: '2026-09-08', count: 2 }, { date: null, count: 3 }]);
+  const result = await listLogisticsInbox({ stage: 'pending' }, db, { ripleyEnabled: true });
+  assert.deepEqual(result.counts.dates, [{ date: '2026-09-08', count: 2 }, { date: 'sin-plazo', count: 3 }]);
+
+  const filtered = new InboxDb();
+  await listLogisticsInbox({ stage: 'pending', deadline: 'sin-plazo' }, filtered, { ripleyEnabled: true });
+  assert.equal(parseLogisticsInboxFilters({ deadline: 'sin-plazo' }).deadline, 'sin-plazo');
+  const listSql = inboxSql(filtered, 'fulfillment_status = any');
+  assert.match(listSql, /ch\.code in \('manual', 'external'\) and o\.promised_shipping_at is null/);
+  assert.doesNotMatch(listSql, /::date = \$/);
+  assert.throws(() => parseLogisticsInboxFilters({ deadline: 'null' }), /Fecha/);
 });
 
 test('bloquea un lote que incluye Ripley antes de imprimir', async () => {
