@@ -29,6 +29,7 @@ import {
   Package,
   PackageCheck,
   Pencil,
+  Inbox,
   Phone,
   Plus,
   Receipt,
@@ -295,6 +296,7 @@ type ManagedOrder = {
   items?: ManagedOrderListItem[];
   orderedAt?: string | null;
   createdAt?: string | null;
+  firstSeenAt?: string | null;
   promisedShippingAt?: string | null;
   providerUpdatedAt?: string | null;
 };
@@ -1867,6 +1869,11 @@ export default function PedidosMulticanal() {
                       ) : (
                         <PropertyRow icon={<CalendarDays />} label="Registro"><span className="tabular-nums">{formatRegistrationDate(detail.orderedAt || detail.createdAt)}</span></PropertyRow>
                       )}
+                      {detail.channelCode !== 'manual' && (detail.firstSeenAt || detail.createdAt) ? (
+                        <PropertyRow icon={<Inbox />} label="Llegó a Zentofact">
+                          <span className="tabular-nums">{formatRegistrationDate(detail.firstSeenAt || detail.createdAt)}</span>
+                        </PropertyRow>
+                      ) : null}
                       <PropertyRow icon={<Store />} label="Origen">
                         {originLabel(detail)}
                         {detail.channelCode !== 'manual' && detail.channelAccountName && !isMedusaChannelName(detail.channelName) ? <span className="text-muted-foreground"> · {detail.channelAccountName}</span> : null}

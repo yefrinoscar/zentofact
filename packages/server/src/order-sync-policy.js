@@ -19,6 +19,38 @@ export function clampOrderSyncIntervalMinutes(value) {
   return Math.min(MAX_ORDER_SYNC_INTERVAL_MINUTES, Math.max(MIN_ORDER_SYNC_INTERVAL_MINUTES, Math.round(parsed)));
 }
 
+// El scheduler revisa cada 60 s y el intento se marca unos ms después del tick;
+// sin margen, "cada 1 min" se volvería cada 2 min.
+export const ORDER_SYNC_DUE_TOLERANCE_SECONDS = 15;
+
+// Hora punta de despacho: alrededor del corte de las 17:00 (Lima) los pedidos
+// nuevos deben aparecer en la bandeja casi al instante.
+export const ORDER_SYNC_RUSH_WINDOW = Object.freeze({
+  start: '16:45',
+  end: '17:10',
+  intervalMinutes: 1,
+});
+
+function limaMinuteOfDay(now) {
+  const lima = new Date(now.getTime() - LIMA_UTC_OFFSET_HOURS * 60 * 60_000);
+  return lima.getUTCHours() * 60 + lima.getUTCMinutes();
+}
+
+function clockMinutes(value) {
+  const [hours, minutes] = String(value).split(':').map(Number);
+  return hours * 60 + minutes;
+}
+
+export function isOrderSyncRushHour(now = new Date(), window = ORDER_SYNC_RUSH_WINDOW) {
+  const minute = limaMinuteOfDay(validDate(now, 'now'));
+  return minute >= clockMinutes(window.start) && minute < clockMinutes(window.end);
+}
+
+export function effectiveOrderSyncIntervalMinutes(baseMinutes, now = new Date(), window = ORDER_SYNC_RUSH_WINDOW) {
+  const base = clampOrderSyncIntervalMinutes(baseMinutes);
+  return isOrderSyncRushHour(now, window) ? Math.min(base, window.intervalMinutes) : base;
+}
+
 function validDate(value, field) {
   const date = value instanceof Date ? new Date(value) : new Date(value);
   if (Number.isNaN(date.getTime())) throw new Error(`${field} inválido.`);
