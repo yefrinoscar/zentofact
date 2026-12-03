@@ -10,7 +10,7 @@ import {
   resolveFalabellaIngestStatus,
 } from './order-adapters/falabella.js';
 import { providerFetch } from './provider-request.js';
-import { resolveIncrementalOrderWindow } from './order-sync-policy.js';
+import { ORDER_SYNC_DUE_TOLERANCE_SECONDS, effectiveOrderSyncIntervalMinutes, resolveIncrementalOrderWindow } from './order-sync-policy.js';
 import { loadOrderSyncSettings } from './order-sync-settings.js';
 
 /**
@@ -1251,8 +1251,8 @@ export function startFalabellaSyncScheduler() {
         const lastReference = state.lastAttemptAt || state.lastSuccessfulSyncAt;
         const last = lastReference ? new Date(lastReference).getTime() : 0;
         const settings = await loadOrderSyncSettings();
-        const interval = Math.max(1, Number(settings.intervalMinutes || 15)) * 60_000;
-        if (Date.now() - last >= interval) await syncFalabellaOrders(company.id).catch((error) => console.error('[FALABELLA SYNC]', company.id, error.message));
+        const interval = effectiveOrderSyncIntervalMinutes(settings.intervalMinutes) * 60_000;
+        if (Date.now() - last >= interval - ORDER_SYNC_DUE_TOLERANCE_SECONDS * 1000) await syncFalabellaOrders(company.id).catch((error) => console.error('[FALABELLA SYNC]', company.id, error.message));
       }
     } finally { running = false; }
   };

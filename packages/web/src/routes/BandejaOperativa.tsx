@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { operationalGroups, orderUnits, type OperationalLayout } from './bandeja-variants';
 import { BandejaPackingChecklist } from './BandejaPackingChecklist';
 import { BandejaDeadlineSummary } from './BandejaDeadlineSummary';
-import { Check, ChevronRight, Layers3, Loader2, MapPin, PackageCheck, Printer, RefreshCw, Search, Truck } from 'lucide-react';
+import { Check, ChevronRight, Clock3, Layers3, Loader2, MapPin, PackageCheck, Printer, RefreshCw, Search, Truck } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
 import { WorkLoader } from '../components/WorkLoader';
@@ -12,7 +12,7 @@ import { sellerShortName } from '../lib/seller-name';
 import {
   BANDEJA_DEADLINE_FILTERS, bandejaDeadlineDateCount, canMarkLogisticsDelivered, canMarkLogisticsReady, canPrintLogisticsLabel,
   formatBandejaDeadlineDate, groupLogisticsByUrgency, labelWasPrinted, laterBandejaDeadlineDates,
-  limaDeadlineKey, logisticsAddressSummary, logisticsAddressTitle, logisticsBulkReadyActionLabel, logisticsDeadlineLabel, logisticsItemSku,
+  limaDeadlineKey, logisticsAddressSummary, logisticsAddressTitle, logisticsArrivalLabel, logisticsBulkReadyActionLabel, logisticsDeadlineLabel, logisticsItemSku,
   logisticsReadyActionLabel, logisticsUpdatedClock, mercadoLibreDispatchLabel, remainingReadyToPrint,
   LOGISTICS_URGENCIES, isShalomShipment, nextStoreStep, visibleLogisticsChannels, type LogisticsStage,
   isMedusaChannelName,
@@ -195,6 +195,12 @@ export function BandejaOperativa({ view, error, busy, layout = '1', resetKey }: 
                         <div className="min-w-0 self-start pt-1">
                           <CopyableOrderNumber value={order.externalOrderNumber} />
                           <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground"><ChannelMark code={order.channelCode} name={order.channelName} storeBrand={order.storeBrand} className="size-4" /><span className="line-clamp-2">{sellerShortName(order.companyName)}{storeBrandLabel(order) ? ` · ${storeBrandLabel(order)}` : isMedusaChannelName(order.channelName) ? ` · ${order.channelName}` : ''}</span></div>
+                          {order.firstSeenAt && (
+                            <div className="mt-1 flex items-center gap-1.5 text-xs tabular-nums text-muted-foreground" title="Hora en que el pedido apareció en Zentofact">
+                              <Clock3 className="size-3.5 shrink-0" />
+                              <span>{logisticsArrivalLabel(order.firstSeenAt, view.now)}</span>
+                            </div>
+                          )}
                           {isShalomShipment(order) && <ShalomTag className="mt-1.5" />}
                           <StoreDocumentButton order={order} view={view} />
                         </div>

@@ -6,7 +6,13 @@ import { enrichMercadoLibreOrder } from './mercado-libre-webhook.js';
 import { mercadoLibreClientForCompany } from './mercado-libre-tokens.js';
 import { ingestMercadoLibreOrder } from './order-adapters/mercadolibre.js';
 import { ingestRipleyOrder, remapPersistedRipleyReadyOrders, withRipleyOrderLines } from './order-adapters/ripley.js';
-import { resolveIncrementalOrderWindow, resolveLookbackBackfillWindow, resolveOrderBackfillWindow } from './order-sync-policy.js';
+import {
+  ORDER_SYNC_DUE_TOLERANCE_SECONDS,
+  effectiveOrderSyncIntervalMinutes,
+  resolveIncrementalOrderWindow,
+  resolveLookbackBackfillWindow,
+  resolveOrderBackfillWindow,
+} from './order-sync-policy.js';
 import { loadOrderSyncSettings } from './order-sync-settings.js';
 import { providerFetch } from './provider-request.js';
 import { ripleyApiUrl } from './ripley-api-url.js';
@@ -712,7 +718,7 @@ async function eligibleAccountIds(filters = {}, db) {
     values.push(intervalMinutes);
     where.push(`(
       state.last_attempt_at is null
-      or state.last_attempt_at <= now() - ($${values.length} * interval '1 minute')
+      or state.last_attempt_at <= now() - ($${values.length} * interval '1 minute') + interval '${ORDER_SYNC_DUE_TOLERANCE_SECONDS} seconds'
     )`);
   }
   const result = await target.query(
@@ -772,7 +778,7 @@ export async function syncOrders(options = {}, dependencies = {}) {
   const ids = await eligibleAccountIds({
     ...options,
     channelCodes,
-    intervalMinutes: settings.intervalMinutes,
+    intervalMinutes: effectiveOrderSyncIntervalMinutes(settings.intervalMinutes, dependencies.now?.() || new Date()),
   }, dependencies.db);
   const concurrency = Math.min(Math.max(Number(dependencies.concurrency || DEFAULT_CONCURRENCY), 1), 10);
   const results = await mapBounded(ids, concurrency, (id) => syncOrderAccount(id, {

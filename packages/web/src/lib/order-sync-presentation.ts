@@ -46,7 +46,7 @@ export function syncStatusLabel(status: string) {
 
 export const DEFAULT_ORDER_SYNC_INTERVAL_MINUTES = 15;
 export const DEFAULT_ORDER_SYNC_LOOKBACK_DAYS = 5;
-export const ORDER_SYNC_INTERVAL_OPTIONS = [1, 5, 15, 30, 60, 120] as const;
+export const ORDER_SYNC_INTERVAL_OPTIONS = [1, 5, 10, 15, 30, 60, 120] as const;
 export const ORDER_SYNC_LOOKBACK_OPTIONS = [1, 2, 3, 5, 7, 15, 31] as const;
 
 export function clampOrderSyncIntervalMinutes(value: unknown) {

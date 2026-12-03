@@ -81,3 +81,20 @@ test('el backfill Ripley por defecto empieza el 1 de septiembre y no toca Falabe
     /máximo 31 días/,
   );
 });
+
+test('hora punta: de 16:45 a 17:10 (Lima) sincroniza cada minuto', async () => {
+  const { effectiveOrderSyncIntervalMinutes, isOrderSyncRushHour } = await import('./order-sync-policy.js');
+  // Lima = UTC-5
+  assert.equal(effectiveOrderSyncIntervalMinutes(10, new Date('2026-12-03T21:44:59Z')), 10);
+  assert.equal(effectiveOrderSyncIntervalMinutes(10, new Date('2026-12-03T21:45:00Z')), 1);
+  assert.equal(effectiveOrderSyncIntervalMinutes(10, new Date('2026-12-03T22:00:00Z')), 1);
+  assert.equal(effectiveOrderSyncIntervalMinutes(10, new Date('2026-12-03T22:09:59Z')), 1);
+  assert.equal(effectiveOrderSyncIntervalMinutes(10, new Date('2026-12-03T22:10:00Z')), 10);
+  assert.equal(isOrderSyncRushHour(new Date('2026-12-03T16:50:00Z')), false, '16:50 UTC es 11:50 en Lima');
+});
+
+test('hora punta nunca alarga un intervalo base más corto', async () => {
+  const { effectiveOrderSyncIntervalMinutes } = await import('./order-sync-policy.js');
+  assert.equal(effectiveOrderSyncIntervalMinutes(1, new Date('2026-12-03T15:00:00Z')), 1);
+  assert.equal(effectiveOrderSyncIntervalMinutes(undefined, new Date('2026-12-03T15:00:00Z')), 15);
+});
