@@ -518,16 +518,13 @@ export function logisticsDeadlineLabel(order: LogisticsOrderLike, now: Date) {
   return formatLogisticsDateTime(order.promisedShippingAt);
 }
 
-// Hora en que el pedido apareció por primera vez en Zentofact (sync o webhook).
+// Hora en que el pedido apareció por primera vez en Zentofact (sync o webhook),
+// con el mismo formato que el plazo: "Hoy · 3:25 p. m." o "2 dic., 3:25 p. m.".
 export function logisticsArrivalLabel(value: string | null | undefined, now: Date) {
   const date = parseLogisticsDate(value);
   if (!date) return '';
-  const key = limaDateKey(date);
-  const today = limaDateKey(now);
-  const yesterday = limaDateKey(new Date(now.getTime() - 86_400_000));
-  if (key === today) return `Llegó ${formatLogisticsTime(value)}`;
-  if (key === yesterday) return `Llegó ayer · ${formatLogisticsTime(value)}`;
-  return `Llegó ${formatLogisticsDateTime(value)}`;
+  if (limaDateKey(date) === limaDateKey(now)) return `Hoy · ${formatLogisticsTime(value)}`;
+  return formatLogisticsDateTime(value);
 }
 
 export function logisticsUrgencyMeta(urgency: LogisticsUrgency) {

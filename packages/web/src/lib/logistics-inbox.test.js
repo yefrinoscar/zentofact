@@ -670,8 +670,8 @@ test('el formulario de enviado exige transportista y URL válida', () => {
 test('logisticsArrivalLabel muestra cuándo apareció el pedido en hora de Lima', () => {
   const now = new Date('2026-12-03T22:30:00Z'); // 17:30 Lima
   const today = logisticsArrivalLabel('2026-12-03T21:52:00Z', now);
-  assert.match(today, /^Llegó 4:52/);
-  assert.match(logisticsArrivalLabel('2026-12-03T03:00:00Z', now), /^Llegó ayer · 10:00/);
-  assert.match(logisticsArrivalLabel('2026-11-28T15:00:00Z', now), /^Llegó 28 nov/);
+  assert.match(today, /^Hoy · 4:52/);
+  assert.match(logisticsArrivalLabel('2026-12-03T03:00:00Z', now), /^2 dic/);
+  assert.match(logisticsArrivalLabel('2026-11-28T15:00:00Z', now), /^28 nov/);
   assert.equal(logisticsArrivalLabel(null, now), '');
 });
