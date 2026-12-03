@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from '@tanstack/react-table';
-import { ArrowDown, ArrowUp, ArrowUpDown, HandCoins, Search, TriangleAlert, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, FileSpreadsheet, HandCoins, Loader2, Search, TriangleAlert, X } from 'lucide-react';
 import api from '../lib/api';
+import { downloadSalespersonEarningsExcel } from '../lib/salesperson-earnings-export';
 import { cn } from '../lib/cn';
 import DocumentDateRangePicker from '../components/DocumentDateRangePicker';
 import { DataTablePagination } from '../components/ui/data-table';
@@ -56,6 +57,8 @@ export default function GananciasVendedores() {
   const [submittedSearch, setSubmittedSearch] = useState('');
   const [sort, setSort] = useState<{ sortBy: EarningsSortBy; sortDir: EarningsSortDir }>({ sortBy: 'commission', sortDir: 'desc' });
   const [offset, setOffset] = useState(0);
+  const [exporting, setExporting] = useState(false);
+  const [exportMessage, setExportMessage] = useState<{ tone: 'info' | 'error'; text: string } | null>(null);
 
   const filter = {
     from: range.from,
@@ -113,6 +116,37 @@ export default function GananciasVendedores() {
     setSubmittedSearch('');
     setOffset(0);
     setOrdersOffset(0);
+  };
+
+  // Exporta todo lo que coincide con fechas, búsqueda y filtros, no solo la página.
+  const exportExcel = async () => {
+    setExporting(true);
+    setExportMessage(null);
+    try {
+      const result = await downloadSalespersonEarningsExcel(
+        api,
+        { from: range.from, to: range.to, search: tab === 'summary' ? submittedSearch || undefined : undefined, sortBy: sort.sortBy, sortDir: sort.sortDir },
+        {
+          from: range.from,
+          to: range.to,
+          userId: salesFilters.userId || undefined,
+          product: salesFilters.product?.key,
+          payment: salesFilters.payment || undefined,
+          rule: salesFilters.rule || undefined,
+          search: tab === 'orders' ? submittedSearch || undefined : undefined,
+        },
+      );
+      if (result.truncated) {
+        setExportMessage({ tone: 'info', text: 'El Excel tiene las primeras 10 000 filas. Acorta el periodo para exportar el resto.' });
+      }
+    } catch (exportError) {
+      setExportMessage({
+        tone: 'error',
+        text: `No se pudo exportar. ${exportError instanceof Error ? exportError.message : ''}`.trim(),
+      });
+    } finally {
+      setExporting(false);
+    }
   };
 
   const prefetchPage = (nextOffset: number) => {
@@ -302,7 +336,25 @@ export default function GananciasVendedores() {
           ) : null}
         </div>
         <DocumentDateRangePicker value={range} onChange={applyRange} />
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="h-11 sm:ml-auto sm:h-9"
+          disabled={exporting || loading}
+          onClick={() => void exportExcel()}
+        >
+          {exporting
+            ? <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+            : <FileSpreadsheet className="size-4" aria-hidden="true" />}
+          {exporting ? 'Exportando…' : 'Exportar Excel'}
+        </Button>
       </div>
+      {exportMessage ? (
+        <p role={exportMessage.tone === 'error' ? 'alert' : 'status'} className={cn('text-xs', exportMessage.tone === 'error' ? 'text-destructive' : 'text-muted-foreground')}>
+          {exportMessage.text}
+        </p>
+      ) : null}
       {ordersMode ? (
         <SalesFiltersBar filters={salesFilters} onChange={applySalesFilters} salespeople={rows} range={range} />
       ) : null}
