@@ -25,7 +25,7 @@ const sale = {
   fulfillmentStatus: null,
   units: 3,
   items: [
-    { name: 'Polo negro', sku: 'PN-1', quantity: 2, unitCommission: 6 },
+    { name: 'Polo negro', sku: 'PN-1', quantity: 2, unitCommission: 6, unitPrice: 59.9, lineTotal: 110.456 },
     { name: 'Gorra', sku: null, quantity: 1, unitCommission: null },
   ],
 };
@@ -67,8 +67,8 @@ test('detalle con una fila por producto y comisión de línea', () => {
   const rows = detailRows([sale]);
   assert.deepEqual(rows[0], DETAIL_HEADER);
   assert.equal(rows.length, 3);
-  assert.deepEqual(rows[1].slice(3), ['Polo negro', 'PN-1', 2, 6, 12, 'Pagado']);
-  assert.deepEqual(rows[2].slice(3), ['Gorra', '', 1, null, null, 'Pagado']);
+  assert.deepEqual(rows[1].slice(3), ['Polo negro', 'PN-1', 2, 59.9, 110.46, 6, 12, 'Pagado']);
+  assert.deepEqual(rows[2].slice(3), ['Gorra', '', 1, null, null, null, null, 'Pagado']);
 });
 
 test('nombre de archivo con el periodo', () => {

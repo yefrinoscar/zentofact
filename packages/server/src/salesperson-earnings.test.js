@@ -122,7 +122,7 @@ test('el detalle exige un usuario vendedor y devuelve la regla de cada pedido', 
           id: '7', external_order_number: 'VTA-1', sold_at: '2026-10-12T15:00:00Z', customer_name: 'Luz',
           total: '120', commission: '10', commission_rule: 'partial', lines_count: 2, priced_lines: 1,
           payment_status: 'pending', fulfillment_status: 'delivered', units: '3',
-          items: [{ name: 'Manta', sku: 'AG301', quantity: 2, unitCommission: 5 }, { name: 'Bolso', sku: 'HOG025', quantity: 1, unitCommission: null }],
+          items: [{ name: 'Manta', sku: 'AG301', quantity: 2, unitCommission: 5, unitPrice: '45.50', lineTotal: '91.00' }, { name: 'Bolso', sku: 'HOG025', quantity: 1, unitCommission: null }],
           total_count: 1,
         }],
       };
@@ -135,6 +135,9 @@ test('el detalle exige un usuario vendedor y devuelve la regla de cada pedido', 
   assert.equal(result.sales[0].commissionRule, 'partial');
   assert.equal(result.sales[0].linesWithoutCommission, 1);
   assert.equal(result.sales[0].items[1].unitCommission, null);
+  assert.equal(result.sales[0].items[0].unitPrice, 45.5);
+  assert.equal(result.sales[0].items[0].lineTotal, 91);
+  assert.equal(result.sales[0].items[1].unitPrice, null);
 });
 
 test('la regla y la comisión por línea no exigen Producto enlazado', async () => {
