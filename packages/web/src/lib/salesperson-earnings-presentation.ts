@@ -68,6 +68,8 @@ export type SalespersonEarningSale = {
   commission: number;
   commissionRule: CommissionRule;
   linesWithoutCommission: number;
+  salespersonId?: string | null;
+  salespersonName?: string | null;
   paymentStatus: string;
   fulfillmentStatus: string | null;
   units: number;
@@ -82,6 +84,47 @@ export type SalespersonEarningSalesResponse = {
   totalCount: number;
   limit: number;
   offset: number;
+};
+
+export type SalesSortBy = 'soldAt' | 'total' | 'commission';
+export type SalesPaymentFilter = 'paid' | 'pending';
+export type SalesRuleFilter = 'catalog' | 'percent' | 'incomplete';
+
+/** Producto vendido por vendedores en el periodo; `key` es `p:<id>` o `s:<sku>`. */
+export type SalesProductSuggestion = {
+  key: string;
+  name: string;
+  sku: string | null;
+  ordersCount: number;
+  units: number;
+};
+
+export type SalesProductSuggestionsResponse = { products: SalesProductSuggestion[] };
+
+export type SalespersonSalesResponse = {
+  range: { from: string; to: string };
+  currency: 'PEN';
+  sales: SalespersonEarningSale[];
+  totals: { ordersCount: number; salesTotal: number; commission: number; paidCommission: number };
+  totalCount: number;
+  limit: number;
+  offset: number;
+  sortBy: SalesSortBy;
+  sortDir: EarningsSortDir;
+};
+
+export type SalespersonSalesFilter = {
+  from?: string;
+  to?: string;
+  userId?: string;
+  product?: string;
+  search?: string;
+  payment?: SalesPaymentFilter;
+  rule?: SalesRuleFilter;
+  sortBy?: SalesSortBy;
+  sortDir?: EarningsSortDir;
+  limit?: number;
+  offset?: number;
 };
 
 export const EARNINGS_PAGE_SIZE = 20;
