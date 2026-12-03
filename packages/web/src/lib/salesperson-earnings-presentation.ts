@@ -57,6 +57,10 @@ export type SalespersonEarningSaleItem = {
   sku: string | null;
   quantity: number;
   unitCommission: number | null;
+  /** Precio unitario de venta; null en pedidos antiguos sin dato. */
+  unitPrice?: number | null;
+  /** Total de la línea (con descuentos); null si no hay precio. */
+  lineTotal?: number | null;
 };
 
 export type SalespersonEarningSale = {

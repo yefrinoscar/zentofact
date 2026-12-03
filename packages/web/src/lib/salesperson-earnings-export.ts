@@ -119,6 +119,8 @@ export const DETAIL_HEADER = [
   'Producto',
   'SKU',
   'Cantidad',
+  'Precio de venta (S/)',
+  'Total línea (S/)',
   'Comisión unitaria (S/)',
   'Comisión línea (S/)',
   'Pago',
@@ -135,6 +137,8 @@ export function detailRows(sales: SalespersonEarningSale[]): Cell[][] {
         item.name,
         item.sku || '',
         item.quantity,
+        item.unitPrice == null ? null : money(item.unitPrice),
+        item.lineTotal == null ? null : money(item.lineTotal),
         item.unitCommission == null ? null : money(item.unitCommission),
         item.unitCommission == null ? null : money(item.unitCommission * item.quantity),
         earningPaymentLabel(sale.paymentStatus),
@@ -201,7 +205,7 @@ export async function downloadSalespersonEarningsExcel(
   const book = utils.book_new();
   utils.book_append_sheet(book, sheetFromRows(utils, summaryRows(summary.items), [28, 28, 10, 8, 10, 14, 14, 18, 9, 18, 11, 14, 17]), 'Por vendedor');
   utils.book_append_sheet(book, sheetFromRows(utils, orderRows(sales.items), [17, 16, 26, 24, 10, 60, 12, 14, 18, 12]), 'Pedidos');
-  utils.book_append_sheet(book, sheetFromRows(utils, detailRows(sales.items), [17, 16, 24, 44, 16, 10, 18, 16, 12]), 'Detalle');
+  utils.book_append_sheet(book, sheetFromRows(utils, detailRows(sales.items), [17, 16, 24, 44, 16, 10, 18, 16, 18, 16, 12]), 'Detalle');
   writeFile(book, exportFilename(summaryFilter), { compression: true });
 
   return {

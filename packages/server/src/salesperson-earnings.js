@@ -278,6 +278,8 @@ function normalizeSaleItems(value) {
     sku: item?.sku ? String(item.sku) : null,
     quantity: Number(item?.quantity) || 0,
     unitCommission: item?.unitCommission == null ? null : Number(item.unitCommission),
+    unitPrice: item?.unitPrice == null ? null : Number(item.unitPrice),
+    lineTotal: item?.lineTotal == null ? null : Number(item.lineTotal),
   }));
 }
 
@@ -287,7 +289,9 @@ const SALE_ITEMS_LATERAL = `
          'name', coalesce(nullif(trim(p.name), ''), nullif(trim(oi.description), '')),
          'sku', coalesce(nullif(trim(p.main_sku), ''), nullif(trim(oi.main_sku), ''), nullif(trim(oi.sku), '')),
          'quantity', oi.quantity,
-         'unitCommission', oi.commission_amount
+         'unitCommission', oi.commission_amount,
+         'unitPrice', oi.unit_price,
+         'lineTotal', coalesce(oi.total, oi.unit_price * oi.quantity)
        ) order by oi.id), '[]'::json) as items
        from order_items oi
        left join products p on p.id = oi.product_id
