@@ -1,5 +1,6 @@
 import { fiscalIdError, STORE_DOC_TYPES } from './fiscal-id.js';
 import { stableHash } from './crypto.js';
+import { storePromisedShippingAt, storeSettings } from './settings.js';
 
 // Validación y mapeo del cuerpo de PUT /orders/{externalId} (contrato v1) al
 // input de ingestOrder. Solo funciones puras: se prueban sin base de datos.
@@ -287,6 +288,10 @@ export function mapStoreOrderToIngest(value, { account, existing, productIdsBySk
       integrationUpdatedAt: value.updatedAt,
     },
     orderedAt: value.orderedAt,
+    // La tienda no informa fecha prometida: se deriva de la regla de la cuenta.
+    // Una fecha ya guardada (p. ej. corregida por el operador) se respeta.
+    promisedShippingAt: existing?.promised_shipping_at
+      || storePromisedShippingAt(value.orderedAt, storeSettings(account).shipByBusinessDays),
     providerUpdatedAt: value.updatedAt,
     itemsComplete: true,
     items: value.items.map((item) => ({

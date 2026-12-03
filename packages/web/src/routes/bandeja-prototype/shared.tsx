@@ -12,6 +12,9 @@ import falabellaLogo from '../../assets/falabella.png';
 import shalomLogo from '../../assets/shalom.png';
 import ripleyLogo from '../../assets/logo-blanco.svg';
 import mercadoLibreLogo from '../../assets/mercado-libre.svg';
+import limboLogo from '../../assets/limbo.svg';
+import resetLogo from '../../assets/reset.svg';
+import { storeBrandOf } from '../../lib/store-channel';
 import {
   Dialog,
   DialogContent,
@@ -71,6 +74,8 @@ export type LogisticsOrder = {
   companyName: string;
   channelCode: string;
   channelName: string;
+  /** Tienda web (limbo / reset) cuando el canal es external; la calcula el API. */
+  storeBrand?: string | null;
   externalOrderId: string;
   externalOrderNumber: string;
   fulfillmentStatus: string;
@@ -402,8 +407,15 @@ export function ActionButton({
   return null;
 }
 
-export function ChannelMark({ code, name, className }: { code?: string | null; name?: string | null; className?: string }) {
+export function ChannelMark({ code, name, storeBrand, className }: { code?: string | null; name?: string | null; storeBrand?: string | null; className?: string }) {
   const value = String(code || '').trim().toLowerCase();
+  const brand = value === 'limbo' ? 'limbo' : value === 'reset' ? 'reset' : storeBrandOf({ channelCode: value, channelName: name, storeBrand });
+  if (brand === 'limbo') {
+    return <img src={limboLogo} alt="limbo.pe" title="limbo.pe" className={cn('size-5 shrink-0 rounded-sm border border-zinc-200 bg-white object-contain', className)} />;
+  }
+  if (brand === 'reset') {
+    return <img src={resetLogo} alt="reset.pe" title="reset.pe" className={cn('size-5 shrink-0 rounded-sm object-contain', className)} />;
+  }
   if (value === 'falabella') {
     return <img src={falabellaLogo} alt="Falabella" title="Falabella" className={cn('size-5 shrink-0 rounded-sm object-contain', className)} />;
   }
@@ -801,7 +813,7 @@ export function BoardCard({
   return (
     <li className="rounded-lg border border-white/80 bg-white p-2.5 shadow-sm">
       <div className="flex items-center gap-1.5">
-        <ChannelMark code={order.channelCode} name={order.channelName} />
+        <ChannelMark code={order.channelCode} name={order.channelName} storeBrand={order.storeBrand} />
         <CopyableOrderNumber value={order.externalOrderNumber} />
       </div>
       <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
@@ -861,7 +873,7 @@ export function BoardOrder({ order }: { order: LogisticsOrder }) {
   const [preview, setPreview] = useState<ProductPreview | null>(null);
   return (
     <li className="flex items-center gap-2 py-1.5">
-      <ChannelMark code={order.channelCode} name={order.channelName} />
+      <ChannelMark code={order.channelCode} name={order.channelName} storeBrand={order.storeBrand} />
       <CopyableOrderNumber value={order.externalOrderNumber} />
       {item && <ProductThumb item={item} className="size-10 rounded" onOpen={setPreview} />}
       <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">

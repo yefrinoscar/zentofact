@@ -594,7 +594,9 @@ test('lista pedidos de varios estados de despacho a la vez', async () => {
 test('el resumen agrupa por canal y estado sin aplicar esos filtros', async () => {
   const db = {
     async query(sql, params) {
-      assert.match(sql, /group by ch\.code, ch\.name, o\.fulfillment_status/);
+      // canal, nombre (incluye la tienda Medusa), estado y marca de tienda web
+      assert.match(sql, /as store_brand/);
+      assert.match(sql, /group by 1, 2, 3, 4/);
       assert.doesNotMatch(sql, /ch\.code=\$/);
       assert.doesNotMatch(sql, /o\.fulfillment_status = any/);
       assert.match(sql, /o\.created_by=\$1/);
@@ -609,7 +611,19 @@ test('el resumen agrupa por canal y estado sin aplicar esos filtros', async () =
     from: '2026-08-12',
     to: '2026-08-12',
   }, db);
-  assert.deepEqual(result.groups, [{ channelCode: 'falabella', channelName: 'Falabella', fulfillmentStatus: 'pending', ordersCount: 3, salesTotal: 389.9 }]);
+  assert.deepEqual(result.groups, [{ channelCode: 'falabella', channelName: 'Falabella', storeBrand: null, fulfillmentStatus: 'pending', ordersCount: 3, salesTotal: 389.9 }]);
+});
+
+test('limbo y reset filtran los pedidos de tienda web por marca', async () => {
+  const db = {
+    async query(sql, params) {
+      assert.match(sql, /ch\.code = 'external'/);
+      assert.doesNotMatch(sql, /ch\.code=\$1/);
+      assert.equal(params[0], 'limbo');
+      return { rows: [] };
+    },
+  };
+  await listOrders({ channelCode: 'limbo' }, db);
 });
 
 test('la vista por defecto limita marketplaces a sellers activos y conectados', async () => {

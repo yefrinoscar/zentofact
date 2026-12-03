@@ -9,7 +9,12 @@ export const DEFAULT_STORE_SETTINGS = Object.freeze({
   issuanceMode: 'on_request',
   creditNoteOnCancel: 'auto',
   boletaIdRequired: false,
+  // Plazo de despacho de la tienda: días hábiles (lun–vie, hora Lima) después
+  // de la compra. La tienda no manda fecha prometida; Zentofact la deriva.
+  shipByBusinessDays: 1,
 });
+
+export const MAX_SHIP_BY_BUSINESS_DAYS = 30;
 
 export const ISSUANCE_MODES = ['on_request', 'always'];
 export const CREDIT_NOTE_POLICIES = ['auto', 'manual'];
@@ -33,11 +38,40 @@ export function storeSettings(account) {
     issuanceMode,
     creditNoteOnCancel: CREDIT_NOTE_POLICIES.includes(raw.creditNoteOnCancel) ? raw.creditNoteOnCancel : 'auto',
     boletaIdRequired: raw.boletaIdRequired === true,
+    shipByBusinessDays: shipByBusinessDays(raw.shipByBusinessDays),
     series: {
       boleta: String(raw.series?.boleta || 'B001').toUpperCase(),
       factura: String(raw.series?.factura || 'F001').toUpperCase(),
     },
   };
+}
+
+function shipByBusinessDays(value) {
+  const days = Number(value);
+  if (!Number.isInteger(days) || days < 0) return DEFAULT_STORE_SETTINGS.shipByBusinessDays;
+  return Math.min(days, MAX_SHIP_BY_BUSINESS_DAYS);
+}
+
+const LIMA_OFFSET_MS = 5 * 60 * 60 * 1000;
+
+/**
+ * Fecha prometida de despacho de un pedido de tienda: el N-ésimo día hábil
+ * (lun–vie en Lima) después de la fecha de compra, a mediodía de Lima, igual
+ * que la fecha de entrega de una venta manual. Con 0 vence el mismo día.
+ * Sin fecha de compra válida devuelve null.
+ */
+export function storePromisedShippingAt(orderedAt, businessDays = DEFAULT_STORE_SETTINGS.shipByBusinessDays) {
+  const ordered = orderedAt ? new Date(orderedAt) : null;
+  if (!ordered || Number.isNaN(ordered.getTime())) return null;
+  const lima = new Date(ordered.getTime() - LIMA_OFFSET_MS);
+  const day = new Date(Date.UTC(lima.getUTCFullYear(), lima.getUTCMonth(), lima.getUTCDate()));
+  let remaining = shipByBusinessDays(businessDays);
+  while (remaining > 0) {
+    day.setUTCDate(day.getUTCDate() + 1);
+    const weekday = day.getUTCDay();
+    if (weekday !== 0 && weekday !== 6) remaining -= 1;
+  }
+  return new Date(day.getTime() + 12 * 60 * 60 * 1000 + LIMA_OFFSET_MS).toISOString();
 }
 
 export function buildPolicy(account) {

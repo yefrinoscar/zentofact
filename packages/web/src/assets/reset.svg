@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-12 -10 130 130" role="img" aria-label="Reset">
+  <title>Reset</title>
+  <rect x="-12" y="-10" width="130" height="130" rx="28" fill="#050a14"/>
+  <g fill="#00AEEF">
+    <path d="M27.6 36 A29 29 0 1 1 56 71 H27.5 V102" fill="none" stroke="#00AEEF" stroke-width="17"/>
+    <path d="M7 31.5 48 40.5 22 60Z"/>
+    <path d="M50 66h23l33 36H82Z"/>
+  </g>
+</svg>

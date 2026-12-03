@@ -220,3 +220,19 @@ test('regresión: etiquetas de reparto alineadas con shipping-carrier', async ()
     );
   }
 });
+
+test('los pedidos de tienda web suman en la pestaña de su marca, no en Tienda', () => {
+  const groups = [
+    { channelCode: 'external', channelName: 'Tienda Medusa · Limbo', storeBrand: 'limbo', fulfillmentStatus: 'pending', ordersCount: 2, salesTotal: 100 },
+    { channelCode: 'external', channelName: 'Tienda Medusa · Reset', storeBrand: 'reset', fulfillmentStatus: 'pending', ordersCount: 1, salesTotal: 50 },
+    { channelCode: 'manual', channelName: 'Tienda', fulfillmentStatus: 'pending', ordersCount: 1, salesTotal: 50 },
+  ];
+  const tabs = managedOrderChannelTabs(groups, [
+    { code: 'limbo', name: 'limbo.pe' },
+    { code: 'reset', name: 'reset.pe' },
+    { code: 'manual', name: 'Tienda' },
+  ]);
+  assert.deepEqual(tabs.map((tab) => [tab.code, tab.ordersCount]), [['all', 4], ['limbo', 2], ['reset', 1], ['manual', 1]]);
+  assert.equal(managedOrderStageCounts(groups, 'limbo').all, 2);
+  assert.equal(managedOrderStageCounts(groups, 'manual').all, 1);
+});

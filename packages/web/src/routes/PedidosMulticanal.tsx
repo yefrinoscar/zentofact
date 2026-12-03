@@ -63,6 +63,7 @@ import {
 import { BuyerConversation } from '../components/buyer-messages/BuyerConversation';
 import { QuantityTag } from '../components/QuantityTag';
 import { DeliveryTag, PaymentMethodTag } from '../components/payment-delivery-tags';
+import { resolvedPaymentMethod } from '../lib/store-channel';
 import api from '../lib/api';
 import { cn } from '../lib/cn';
 import { usePermissions } from '../hooks/usePermissions';
@@ -215,6 +216,8 @@ type ManagedOrder = {
   channelCode: string;
   channelName: string;
   channelAccountName: string;
+  /** Tienda web (limbo / reset) cuando el canal es external; la calcula el API. */
+  storeBrand?: string | null;
   externalOrderId: string;
   externalOrderNumber: string;
   orderStatus: string;
@@ -268,6 +271,7 @@ type ManagedOrder = {
   createdByRole?: string | null;
   metadata?: {
     paymentMethod?: string;
+    paymentProvider?: string;
     saleSource?: string;
     delivery?: string;
     deliveryDate?: string;
@@ -354,6 +358,9 @@ const FALLBACK_CHANNELS: Channel[] = [
   { id: -1, code: 'falabella', name: 'Falabella', active: true, defaultAutoCreateOrders: true },
   { id: -2, code: 'mercado_libre', name: 'Mercado Libre', active: true, defaultAutoCreateOrders: true },
   { id: -3, code: 'ripley', name: 'Ripley', active: true, defaultAutoCreateOrders: true },
+  // Tiendas web (canal external): el API filtra y resume por marca de tienda.
+  { id: -5, code: 'limbo', name: 'limbo.pe', active: true, defaultAutoCreateOrders: true },
+  { id: -6, code: 'reset', name: 'reset.pe', active: true, defaultAutoCreateOrders: true },
   { id: -4, code: 'manual', name: 'Tienda', active: true, defaultAutoCreateOrders: false },
 ];
 
@@ -640,8 +647,9 @@ function formatEstimatedDelivery(value?: string | null) {
   return label.charAt(0).toUpperCase() + label.slice(1);
 }
 
+/** Etiqueta del método registrado, o del deducido (proveedor de pago / tarjeta en limbo.pe). */
 function paymentMethodLabel(order: ManagedOrder) {
-  const method = String(order.metadata?.paymentMethod || '').trim();
+  const method = resolvedPaymentMethod(order) || '';
   return PAYMENT_METHOD_LABELS[method] || '—';
 }
 
@@ -1435,7 +1443,7 @@ export default function PedidosMulticanal() {
         ].filter(Boolean).join(' · ');
         return (
           <div className="flex min-w-0 items-center gap-2.5">
-            <ChannelMark code={row.original.channelCode} name={row.original.channelName} size="sm" ripley="badge" />
+            <ChannelMark code={row.original.channelCode} name={row.original.channelName} storeBrand={row.original.storeBrand} size="sm" ripley="badge" />
             <div className="min-w-0">
               <CopyableOrderNumber value={row.original.externalOrderNumber} />
               {detailLine && <p className="truncate text-[11px] leading-4 text-muted-foreground" title={detailLine}>{detailLine}</p>}
@@ -1472,12 +1480,13 @@ export default function PedidosMulticanal() {
       size: 132,
       cell: ({ row }) => {
         if (!isOwnStoreChannel(row.original.channelCode)) return null;
-        const method = row.original.metadata?.paymentMethod ? paymentMethodLabel(row.original) : '';
+        const resolvedMethod = resolvedPaymentMethod(row.original);
+        const method = resolvedMethod ? paymentMethodLabel(row.original) : '';
         const delivery = deliveryLabel(row.original);
         return (
           <div className="flex min-w-0 flex-col items-start gap-1">
             <PaymentMethodTag
-              method={row.original.metadata?.paymentMethod}
+              method={resolvedMethod}
               label={method || <span className="font-medium normal-case text-muted-foreground">Sin método</span>}
             />
             <DeliveryTag
@@ -1768,7 +1777,7 @@ export default function PedidosMulticanal() {
 
               <SheetHeader className="gap-0 px-6 pt-6 pb-5 sm:px-10">
                 <div className="mb-2 flex min-w-0 items-center gap-2 text-[13px] text-foreground/70">
-                  <ChannelMark code={detail.channelCode} name={detail.channelName} size="sm" />
+                  <ChannelMark code={detail.channelCode} name={detail.channelName} storeBrand={detail.storeBrand} size="sm" />
                   <span className="truncate">{[originLabel(detail), seller, formatRegistrationDate(detail.orderedAt || detail.createdAt)].filter(Boolean).join(' · ')}</span>
                 </div>
                 <SheetTitle className="flex min-w-0 items-center gap-1.5 text-[28px] font-semibold leading-[1.15] tracking-[-0.03em] tabular-nums">
@@ -1787,7 +1796,7 @@ export default function PedidosMulticanal() {
                         label: 'Pago',
                         value: PAYMENT_LABELS[detail.paymentStatus] || 'Sin dato',
                         tone: paymentTone(detail.paymentStatus),
-                        hint: isOwnStoreChannel(detail.channelCode) && detail.metadata?.paymentMethod ? paymentMethodHint(detail) : undefined,
+                        hint: isOwnStoreChannel(detail.channelCode) && resolvedPaymentMethod(detail) ? paymentMethodHint(detail) : undefined,
                         onSelect: canRecordPayment(detail) ? () => setPaymentOrder(detail) : undefined,
                       },
                       {
@@ -1864,9 +1873,9 @@ export default function PedidosMulticanal() {
                       </PropertyRow>
                       <PropertyRow icon={<UserRound />} label="Vendedor">{seller || <EmptyValue />}</PropertyRow>
                       {detail.createdByName && detail.createdByName !== seller && <PropertyRow icon={<UserRound />} label="Registrado por">{detail.createdByName}</PropertyRow>}
-                      {detail.channelCode === 'manual' && (
+                      {isOwnStoreChannel(detail.channelCode) && (
                         <PropertyRow icon={<Wallet />} label="Pago">
-                          {detail.metadata?.paymentMethod ? paymentMethodLabel(detail) : <EmptyValue>Sin método</EmptyValue>}
+                          {resolvedPaymentMethod(detail) ? paymentMethodLabel(detail) : <EmptyValue>Sin método</EmptyValue>}
                           {detail.metadata?.receivedBy ? <span className="text-muted-foreground"> · recibió {detail.metadata.receivedBy}</span> : null}
                           {detail.metadata?.paidTo ? <span className="text-muted-foreground"> · a {detail.metadata.paidTo === 'vendedor' ? 'vendedor' : 'empresa'}</span> : null}
                         </PropertyRow>
