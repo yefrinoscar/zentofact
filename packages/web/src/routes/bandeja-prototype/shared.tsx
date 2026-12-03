@@ -90,6 +90,7 @@ export type LogisticsOrder = {
   promisedShippingAt?: string | null;
   orderedAt?: string | null;
   createdAt?: string | null;
+  firstSeenAt?: string | null;
   updatedAt?: string | null;
   itemsCount: number;
   items: LogisticsItem[];

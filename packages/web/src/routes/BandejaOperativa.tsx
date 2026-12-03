@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { operationalGroups, orderUnits, type OperationalLayout } from './bandeja-variants';
 import { BandejaPackingChecklist } from './BandejaPackingChecklist';
 import { BandejaDeadlineSummary } from './BandejaDeadlineSummary';
-import { Check, ChevronRight, Layers3, Loader2, MapPin, PackageCheck, Printer, RefreshCw, Search, Truck } from 'lucide-react';
+import { ArrowRight, Check, ChevronRight, Layers3, Loader2, MapPin, PackageCheck, Printer, RefreshCw, Search, Truck } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
 import { WorkLoader } from '../components/WorkLoader';
@@ -12,7 +12,7 @@ import { sellerShortName } from '../lib/seller-name';
 import {
   BANDEJA_DEADLINE_FILTERS, bandejaDeadlineDateCount, canMarkLogisticsDelivered, canMarkLogisticsReady, canPrintLogisticsLabel,
   formatBandejaDeadlineDate, groupLogisticsByUrgency, labelWasPrinted, laterBandejaDeadlineDates,
-  limaDeadlineKey, logisticsAddressSummary, logisticsAddressTitle, logisticsBulkReadyActionLabel, logisticsDeadlineLabel, logisticsItemSku,
+  limaDeadlineKey, logisticsAddressSummary, logisticsAddressTitle, logisticsArrivalLabel, logisticsBulkReadyActionLabel, logisticsDeadlineLabel, logisticsItemSku,
   logisticsReadyActionLabel, logisticsUpdatedClock, mercadoLibreDispatchLabel, remainingReadyToPrint,
   LOGISTICS_URGENCIES, isShalomShipment, nextStoreStep, visibleLogisticsChannels, type LogisticsStage,
   isMedusaChannelName,
@@ -189,7 +189,7 @@ export function BandejaOperativa({ view, error, busy, layout = '1', resetKey }: 
                       const dispatchLabel = order.channelCode === 'mercado_libre'
                         ? mercadoLibreDispatchLabel(order.metadata?.shippingMode, order.metadata?.logisticType)
                         : null;
-                      const rowClass = cn('grid grid-cols-1 items-center gap-x-3 gap-y-2 py-3 hover:bg-muted/30 sm:grid-cols-[20px_minmax(0,1fr)] sm:px-3', isCard ? 'rounded-xl border p-4' : layout === '5' ? 'lg:grid-cols-[20px_140px_minmax(0,1fr)]' : 'md:grid-cols-[20px_160px_minmax(0,1fr)_155px]', selected.has(order.id) && 'bg-primary/5', layout === '7' && 'py-1.5 text-xs', layout === '12' && 'border-l-4 border-l-primary/30');
+                      const rowClass = cn('grid grid-cols-1 items-center gap-x-3 gap-y-2 py-3 hover:bg-muted/30 sm:grid-cols-[20px_minmax(0,1fr)] sm:px-3', isCard ? 'rounded-xl border p-4' : layout === '5' ? 'lg:grid-cols-[20px_140px_minmax(0,1fr)]' : 'md:grid-cols-[20px_160px_minmax(0,1fr)_250px]', selected.has(order.id) && 'bg-primary/5', layout === '7' && 'py-1.5 text-xs', layout === '12' && 'border-l-4 border-l-primary/30');
                       const content = <>
                         <div className="hidden sm:block">{view.stage !== 'shipped' && !isChecklist && <SelectionBox checked={selectable && selected.has(order.id)} disabled={locked || !selectable || (isPending && !view.canDispatch)} label={`Seleccionar pedido ${order.externalOrderNumber}`} onChange={() => toggle(order)} />}</div>
                         <div className="min-w-0 self-start pt-1">
@@ -223,9 +223,19 @@ export function BandejaOperativa({ view, error, busy, layout = '1', resetKey }: 
                           )}
                         </div>
                         <div className={cn("flex items-center justify-between gap-2 sm:col-start-2", isCard ? 'mt-2 flex-wrap border-t pt-3' : layout === '5' ? "lg:col-start-3" : "md:col-start-auto md:flex-col md:items-end")}>
-                          <span className={cn('text-xs font-medium', tone)}>
-                            {view.stage === 'shipped' ? (order.fulfillmentStatus === 'delivered' ? 'Entregado' : 'Enviado') : logisticsDeadlineLabel(order, view.now)}
-                          </span>
+                          {view.stage !== 'shipped' ? (
+                            <span className="flex items-center gap-1.5 text-xs tabular-nums whitespace-nowrap">
+                              {order.firstSeenAt && <>
+                                <span className="text-muted-foreground" title="Llegó a Zentofact">{logisticsArrivalLabel(order.firstSeenAt, view.now)}</span>
+                                <ArrowRight className="size-3 text-muted-foreground" aria-label="vence" />
+                              </>}
+                              <span className={cn('font-medium', tone)} title="Plazo de entrega">{logisticsDeadlineLabel(order, view.now)}</span>
+                            </span>
+                          ) : (
+                            <span className={cn('text-xs font-medium', tone)}>
+                              {view.stage === 'shipped' ? (order.fulfillmentStatus === 'delivered' ? 'Entregado' : 'Enviado') : logisticsDeadlineLabel(order, view.now)}
+                            </span>
+                          )}
                           {canMarkLogisticsReady(order) && isChecklist ? <span className="text-xs text-muted-foreground">Por comprobar</span>
                             : <span className="flex flex-wrap items-center justify-end gap-2">
                               {order.channelCode === 'mercado_libre' && (

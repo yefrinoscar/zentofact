@@ -491,3 +491,30 @@ test('un error lanzado por Falabella queda con origen falabella; uno propio, zen
     assert.equal(writes.at(-1).params[4], expected);
   }
 });
+
+for (const [label, now, expected] of [
+  ['fuera de hora punta usa el intervalo base', '2026-12-03T20:00:00.000Z', 10],
+  ['en hora punta (16:50 Lima) baja a 1 minuto', '2026-12-03T21:50:00.000Z', 1],
+]) {
+  test(`syncOrders due: ${label}`, async () => {
+    const queries = [];
+    const db = {
+      async query(sql, params = []) {
+        queries.push({ sql: String(sql), params });
+        return { rows: [] };
+      },
+    };
+    await syncOrders({ mode: 'incremental', due: true, channelCodes: ['falabella'] }, {
+      db,
+      now: () => new Date(now),
+      closeStaleMarketplaceFulfillment: null,
+      loadOrderSyncSettings: async () => ({ intervalMinutes: 10, lookbackDays: 5 }),
+      isRipleySyncEnabled: async () => false,
+      isMercadoLibreSyncEnabled: async () => false,
+    });
+    const eligible = queries.find((query) => query.sql.includes('state.last_attempt_at <='));
+    assert.ok(eligible, 'consulta de cuentas vencidas');
+    assert.ok(eligible.params.includes(expected));
+    assert.match(eligible.sql, /interval '15 seconds'/);
+  });
+}
