@@ -106,16 +106,17 @@ const SALESPEOPLE_SQL = `
 const ORDER_DATE_SQL = `(coalesce(o.ordered_at, o.created_at) at time zone 'America/Lima')::date`;
 
 // Regla de comisión por Pedido, con la misma precedencia que SALESPERSON_COMMISSION_SQL:
-// catalog = todas las líneas tienen comisión (corregida en la línea o del Producto);
-// partial = algunas líneas no la tienen y suman 0; percent = ninguna la tiene y se
-// usa el % del vendedor; missing = no hay ninguna comisión y el Pedido suma 0.
+// catalog = todas las líneas tienen comisión registrada (copiada del Producto al enlazarla
+// o corregida en la línea); partial = algunas líneas no la tienen y suman 0; percent =
+// ninguna la tiene y se usa el % del vendedor registrado en el Pedido; missing = no hay
+// ninguna comisión y el Pedido suma 0.
 // Una fila por Pedido vendido en soles dentro del periodo. `lines` cuenta las
-// líneas que SALESPERSON_COMMISSION_SQL sí suma (con comisión en la línea o en su Producto).
+// líneas que SALESPERSON_COMMISSION_SQL sí suma (con comisión registrada en la línea).
 function salesCte({ fromParam, toParam, userParam = null }) {
   return `
   salespeople as (${SALESPEOPLE_SQL}),
   sales as (
-    select o.id, o.created_by, o.payment_status,
+    select o.id, o.created_by, s.name as salesperson_name, o.payment_status,
       coalesce(o.total, 0)::numeric as total,
       coalesce(o.ordered_at, o.created_at) as sold_at,
       (${SALESPERSON_COMMISSION_SQL})::numeric as commission,
@@ -123,7 +124,7 @@ function salesCte({ fromParam, toParam, userParam = null }) {
       case
         when lines.priced_lines > 0 and lines.priced_lines < lines.lines_count then 'partial'
         when lines.priced_lines > 0 then 'catalog'
-        when s.commission_percent > 0 then 'percent'
+        when coalesce(o.salesperson_commission_percent, 0) > 0 then 'percent'
         else 'missing'
       end as commission_rule
     from orders o
@@ -131,11 +132,10 @@ function salesCte({ fromParam, toParam, userParam = null }) {
     cross join lateral (
       select count(*)::int as lines_count,
         count(*) filter (
-          where coalesce(oi.commission_amount, p.commission_amount) is not null
+          where oi.commission_amount is not null
         )::int as priced_lines,
         coalesce(sum(oi.quantity), 0)::numeric as units
       from order_items oi
-      left join products p on p.id = oi.product_id
       where oi.order_id = o.id
     ) lines
     where ${SALES_EXCLUSIONS}
@@ -281,6 +281,221 @@ function normalizeSaleItems(value) {
   }));
 }
 
+const SALE_ITEMS_LATERAL = `
+     cross join lateral (
+       select coalesce(json_agg(json_build_object(
+         'name', coalesce(nullif(trim(p.name), ''), nullif(trim(oi.description), '')),
+         'sku', coalesce(nullif(trim(p.main_sku), ''), nullif(trim(oi.main_sku), ''), nullif(trim(oi.sku), '')),
+         'quantity', oi.quantity,
+         'unitCommission', oi.commission_amount
+       ) order by oi.id), '[]'::json) as items
+       from order_items oi
+       left join products p on p.id = oi.product_id
+       where oi.order_id = sa.id
+     ) items`;
+
+function normalizeSaleRow(row) {
+  return {
+    orderId: Number(row.id),
+    orderNumber: row.external_order_number || String(row.id),
+    soldAt: row.sold_at ? new Date(row.sold_at).toISOString() : null,
+    salespersonId: row.created_by ? String(row.created_by) : null,
+    salespersonName: String(row.salesperson_name || '').trim() || null,
+    customerName: row.customer_name || null,
+    total: money(row.total),
+    commission: money(row.commission),
+    commissionRule: COMMISSION_RULES.includes(row.commission_rule) ? row.commission_rule : 'missing',
+    linesWithoutCommission: Math.max(0, (Number(row.lines_count) || 0) - (Number(row.priced_lines) || 0)),
+    paymentStatus: row.payment_status || 'unknown',
+    fulfillmentStatus: row.fulfillment_status || null,
+    units: Number(row.units) || 0,
+    items: normalizeSaleItems(row.items),
+  };
+}
+
+export const SALES_SORT_FIELDS = ['soldAt', 'total', 'commission'];
+const SALES_SORT_SQL = {
+  soldAt: 'sa.sold_at',
+  total: 'sa.total',
+  commission: 'sa.commission',
+};
+const MAX_PRODUCT_SUGGESTIONS = 10;
+
+// Clave de producto de una línea: el Producto enlazado o, si la línea no está
+// enlazada, su SKU. Así también se filtran ventas de productos sin enlazar.
+const ITEM_PRODUCT_KEY_SQL = `case when oi.product_id is not null then 'p:' || oi.product_id
+  else 's:' || coalesce(nullif(trim(oi.main_sku), ''), nullif(trim(oi.sku), '')) end`;
+
+export function parseProductKey(value) {
+  const key = String(value || '').trim();
+  if (!key) return null;
+  if (/^p:\d{1,18}$/.test(key) || /^s:.{1,200}$/.test(key)) return key;
+  throw inputError('Producto inválido.');
+}
+const PAYMENT_FILTERS = ['paid', 'pending'];
+const RULE_FILTERS = ['catalog', 'percent', 'incomplete'];
+
+export function parseSalesFilters(input = {}, today) {
+  const { from, to } = parseEarningsRange(input, today);
+  const sortBy = String(input.sortBy || '').trim() || 'soldAt';
+  if (!SALES_SORT_FIELDS.includes(sortBy)) throw inputError('sortBy inválido.');
+  const rawDir = String(input.sortDir || '').trim().toLowerCase();
+  if (rawDir && rawDir !== 'asc' && rawDir !== 'desc') throw inputError('sortDir inválido.');
+  const payment = String(input.payment || '').trim();
+  if (payment && !PAYMENT_FILTERS.includes(payment)) throw inputError('payment inválido.');
+  const rule = String(input.rule || '').trim();
+  if (rule && !RULE_FILTERS.includes(rule)) throw inputError('rule inválido.');
+  const userId = String(input.userId || '').trim();
+  if (userId.length > 300) throw inputError('Vendedor inválido.');
+  return {
+    from,
+    to,
+    userId: userId || null,
+    product: parseProductKey(input.product),
+    search: String(input.search || '').trim().slice(0, 120),
+    payment: payment || null,
+    rule: rule || null,
+    sortBy,
+    sortDir: rawDir || 'desc',
+    limit: boundedInt(input.limit, DEFAULT_LIMIT, 1, MAX_LIMIT),
+    offset: boundedInt(input.offset, 0, 0, 1_000_000),
+  };
+}
+
+/**
+ * Todos los Pedidos de vendedores del periodo, con la misma regla y exclusiones
+ * que el resumen por vendedor: sin filtros, la suma coincide con sus totales.
+ * El filtro de producto deja los Pedidos que incluyen ese producto, con su
+ * total y comisión completos.
+ */
+export async function listSalespersonSales(input = {}, db) {
+  const target = db || (await loadCore()).pool;
+  const filters = parseSalesFilters(input);
+  const values = [filters.from, filters.to];
+  const where = [];
+  if (filters.userId) {
+    values.push(filters.userId);
+    where.push(`sa.created_by = $${values.length}`);
+  }
+  if (filters.search) {
+    values.push(filters.search);
+    const n = values.length;
+    where.push(`(o.external_order_number ilike '%' || $${n} || '%'
+      or coalesce(o.customer->>'name', '') ilike '%' || $${n} || '%'
+      or sa.salesperson_name ilike '%' || $${n} || '%')`);
+  }
+  if (filters.product) {
+    values.push(filters.product);
+    where.push(`exists (select 1 from order_items oi where oi.order_id = sa.id and ${ITEM_PRODUCT_KEY_SQL} = $${values.length})`);
+  }
+  if (filters.payment === 'paid') where.push(`sa.payment_status = 'paid'`);
+  if (filters.payment === 'pending') where.push(`coalesce(sa.payment_status, '') <> 'paid'`);
+  if (filters.rule === 'incomplete') where.push(`sa.commission_rule in ('partial', 'missing')`);
+  else if (filters.rule) where.push(`sa.commission_rule = '${filters.rule}'`);
+  const direction = filters.sortDir === 'asc' ? 'asc' : 'desc';
+  const order = `${SALES_SORT_SQL[filters.sortBy]} ${direction} nulls last, sa.id desc`;
+  const pageValues = [...values, filters.limit, filters.offset];
+  const result = await target.query(
+    `with ${salesCte({ fromParam: '$1', toParam: '$2' })},
+     filtered as (
+       select sa.* from sales sa
+       join orders o on o.id = sa.id
+       ${where.length ? `where ${where.join(' and ')}` : ''}
+     ),
+     totals as (
+       select count(*)::int as orders_count, coalesce(sum(total), 0)::numeric as sales_total,
+         coalesce(sum(commission), 0)::numeric as commission,
+         coalesce(sum(commission) filter (where payment_status = 'paid'), 0)::numeric as paid_commission
+       from filtered
+     )
+     select sa.*, o.external_order_number, o.fulfillment_status,
+       nullif(trim(o.customer->>'name'), '') as customer_name,
+       items.items,
+       (select row_to_json(totals) from totals) as totals
+     from filtered sa
+     join orders o on o.id = sa.id
+     ${SALE_ITEMS_LATERAL}
+     order by ${order}
+     limit $${pageValues.length - 1} offset $${pageValues.length}`,
+    pageValues,
+  );
+  let totalsRow = result.rows[0]?.totals;
+  if (!totalsRow) {
+    const empty = await target.query(
+      `with ${salesCte({ fromParam: '$1', toParam: '$2' })},
+       filtered as (select sa.* from sales sa join orders o on o.id = sa.id ${where.length ? `where ${where.join(' and ')}` : ''})
+       select count(*)::int as orders_count from filtered`,
+      values,
+    );
+    totalsRow = { orders_count: empty.rows[0]?.orders_count || 0, sales_total: 0, commission: 0, paid_commission: 0 };
+  }
+  return {
+    range: { from: filters.from, to: filters.to },
+    currency: EARNINGS_CURRENCY,
+    sales: result.rows.map(normalizeSaleRow),
+    totals: {
+      ordersCount: Number(totalsRow.orders_count) || 0,
+      salesTotal: money(totalsRow.sales_total),
+      commission: money(totalsRow.commission),
+      paidCommission: money(totalsRow.paid_commission),
+    },
+    totalCount: Number(totalsRow.orders_count) || 0,
+    limit: filters.limit,
+    offset: filters.offset,
+    sortBy: filters.sortBy,
+    sortDir: filters.sortDir,
+  };
+}
+
+/**
+ * Sugerencias para el filtro de producto: solo productos vendidos por vendedores
+ * en el periodo, buscados por nombre o código (SKU). Los más vendidos primero.
+ */
+export async function suggestSalespersonSaleProducts(input = {}, db) {
+  const target = db || (await loadCore()).pool;
+  const { from, to } = parseEarningsRange(input);
+  const search = String(input.search || '').trim().slice(0, 120);
+  const limit = boundedInt(input.limit, 8, 1, MAX_PRODUCT_SUGGESTIONS);
+  const values = [from, to, limit];
+  let searchSql = '';
+  if (search) {
+    values.push(search);
+    const n = values.length;
+    searchSql = `where (line.name ilike '%' || $${n} || '%' or coalesce(line.sku, '') ilike '%' || $${n} || '%')`;
+  }
+  const result = await target.query(
+    `with ${salesCte({ fromParam: '$1', toParam: '$2' })},
+     line as (
+       select ${ITEM_PRODUCT_KEY_SQL} as key,
+         coalesce(nullif(trim(p.name), ''), nullif(trim(oi.description), ''), 'Producto sin nombre') as name,
+         coalesce(nullif(trim(p.main_sku), ''), nullif(trim(oi.main_sku), ''), nullif(trim(oi.sku), '')) as sku,
+         oi.order_id, coalesce(oi.quantity, 0)::numeric as quantity
+       from sales sa
+       join order_items oi on oi.order_id = sa.id
+       left join products p on p.id = oi.product_id
+       where oi.product_id is not null
+         or coalesce(nullif(trim(oi.main_sku), ''), nullif(trim(oi.sku), '')) is not null
+     )
+     select line.key, max(line.name) as name, max(line.sku) as sku,
+       count(distinct line.order_id)::int as orders_count, sum(line.quantity)::numeric as units
+     from line
+     ${searchSql}
+     group by line.key
+     order by count(distinct line.order_id) desc, max(line.name) asc
+     limit $3`,
+    values,
+  );
+  return {
+    products: result.rows.map((row) => ({
+      key: String(row.key),
+      name: String(row.name || '').trim() || 'Producto sin nombre',
+      sku: row.sku ? String(row.sku) : null,
+      ordersCount: Number(row.orders_count) || 0,
+      units: Number(row.units) || 0,
+    })),
+  };
+}
+
 /** Ventas de un vendedor en el periodo, con la comisión y la regla de cada Pedido. */
 export async function listSalespersonEarningSales(userId, input = {}, db) {
   const target = db || (await loadCore()).pool;
@@ -301,17 +516,7 @@ export async function listSalespersonEarningSales(userId, input = {}, db) {
        count(*) over()::int as total_count
      from sales sa
      join orders o on o.id = sa.id
-     cross join lateral (
-       select coalesce(json_agg(json_build_object(
-         'name', coalesce(nullif(trim(p.name), ''), nullif(trim(oi.description), '')),
-         'sku', coalesce(nullif(trim(p.main_sku), ''), nullif(trim(oi.main_sku), ''), nullif(trim(oi.sku), '')),
-         'quantity', oi.quantity,
-         'unitCommission', coalesce(oi.commission_amount, p.commission_amount)
-       ) order by oi.id), '[]'::json) as items
-       from order_items oi
-       left join products p on p.id = oi.product_id
-       where oi.order_id = sa.id
-     ) items
+     ${SALE_ITEMS_LATERAL}
      order by sa.sold_at desc, sa.id desc
      limit $4 offset $5`,
     [id, from, to, limit, offset],
@@ -327,20 +532,7 @@ export async function listSalespersonEarningSales(userId, input = {}, db) {
     },
     range: { from, to },
     currency: EARNINGS_CURRENCY,
-    sales: result.rows.map((row) => ({
-      orderId: Number(row.id),
-      orderNumber: row.external_order_number || String(row.id),
-      soldAt: row.sold_at ? new Date(row.sold_at).toISOString() : null,
-      customerName: row.customer_name || null,
-      total: money(row.total),
-      commission: money(row.commission),
-      commissionRule: COMMISSION_RULES.includes(row.commission_rule) ? row.commission_rule : 'missing',
-      linesWithoutCommission: Math.max(0, (Number(row.lines_count) || 0) - (Number(row.priced_lines) || 0)),
-      paymentStatus: row.payment_status || 'unknown',
-      fulfillmentStatus: row.fulfillment_status || null,
-      units: Number(row.units) || 0,
-      items: normalizeSaleItems(row.items),
-    })),
+    sales: result.rows.map(normalizeSaleRow),
     totalCount: Number(result.rows[0]?.total_count || 0),
     limit,
     offset,

@@ -594,7 +594,9 @@ test('lista pedidos de varios estados de despacho a la vez', async () => {
 test('el resumen agrupa por canal y estado sin aplicar esos filtros', async () => {
   const db = {
     async query(sql, params) {
-      assert.match(sql, /group by ch\.code, ch\.name, o\.fulfillment_status/);
+      // canal, nombre (incluye la tienda Medusa), estado y marca de tienda web
+      assert.match(sql, /as store_brand/);
+      assert.match(sql, /group by 1, 2, 3, 4/);
       assert.doesNotMatch(sql, /ch\.code=\$/);
       assert.doesNotMatch(sql, /o\.fulfillment_status = any/);
       assert.match(sql, /o\.created_by=\$1/);
@@ -609,7 +611,19 @@ test('el resumen agrupa por canal y estado sin aplicar esos filtros', async () =
     from: '2026-08-12',
     to: '2026-08-12',
   }, db);
-  assert.deepEqual(result.groups, [{ channelCode: 'falabella', channelName: 'Falabella', fulfillmentStatus: 'pending', ordersCount: 3, salesTotal: 389.9 }]);
+  assert.deepEqual(result.groups, [{ channelCode: 'falabella', channelName: 'Falabella', storeBrand: null, fulfillmentStatus: 'pending', ordersCount: 3, salesTotal: 389.9 }]);
+});
+
+test('limbo y reset filtran los pedidos de tienda web por marca', async () => {
+  const db = {
+    async query(sql, params) {
+      assert.match(sql, /ch\.code = 'external'/);
+      assert.doesNotMatch(sql, /ch\.code=\$1/);
+      assert.equal(params[0], 'limbo');
+      return { rows: [] };
+    },
+  };
+  await listOrders({ channelCode: 'limbo' }, db);
 });
 
 test('la vista por defecto limita marketplaces a sellers activos y conectados', async () => {
@@ -1584,10 +1598,10 @@ test('el efectivo exige un receptor antes de registrar la venta o el pago', asyn
   }
 });
 
-test('la comisión del vendedor cuenta las líneas sin Producto enlazado', () => {
+test('la comisión del vendedor usa lo registrado en el Pedido, no el catálogo de hoy', () => {
   const sql = SALESPERSON_COMMISSION_SQL.replace(/\s+/g, ' ');
-  assert.match(sql, /sum\(coalesce\(oi\.commission_amount, p\.commission_amount\) \* oi\.quantity\)/);
-  assert.match(sql, /from order_items oi left join products p on p\.id=oi\.product_id/);
-  assert.doesNotMatch(sql, /from order_items oi join products/);
-  assert.match(sql, /u\.commission_percent/);
+  assert.match(sql, /sum\(oi\.commission_amount \* oi\.quantity\) from order_items oi where oi\.order_id=o\.id/);
+  assert.match(sql, /o\.salesperson_commission_percent/);
+  assert.doesNotMatch(sql, /products/);
+  assert.doesNotMatch(sql, /u\.commission_percent/);
 });

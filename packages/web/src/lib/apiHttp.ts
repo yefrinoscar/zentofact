@@ -1,7 +1,9 @@
 // Cliente HTTP del frontend web. Vite redirige el API al backend manteniendo
 // las cookies bajo el mismo origen del navegador.
+import type { MedusaConnectInput, MedusaProbe, MedusaStockPreview, MedusaStore, MedusaStorePatch, MedusaStoresResponse } from './medusa-stores';
 import { ApiError, apiErrorFromResponse } from './api-error';
 import { clearClientStorageOnLogout, forceReauthAndReload } from './clearClientStorage';
+import type { StoreLabelSelection } from './shalom-label';
 import type { OwnFleetConfig, OwnFleetConfigInput } from './own-fleet-shipping';
 import {
   parseOperatorNotificationsResponse,
@@ -25,6 +27,9 @@ import type {
   EarningsSortBy,
   EarningsSortDir,
   SalespersonEarningSalesResponse,
+  SalesProductSuggestionsResponse,
+  SalespersonSalesFilter,
+  SalespersonSalesResponse,
   SalespersonEarningsResponse,
 } from './salesperson-earnings-presentation';
 import type {
@@ -41,6 +46,8 @@ export type {
 const BASE = '';
 const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 let csrfToken = '';
+
+export type LogisticsPrintRequest = { orderIds: number[]; storeLabel?: StoreLabelSelection };
 
 export type LogisticsPrintProgress = {
   current: number;
@@ -297,7 +304,7 @@ function logisticsPrintResult(value: unknown): LogisticsPrintResult {
 }
 
 async function printLogisticsPackStream(
-  data: { orderIds: number[] },
+  data: LogisticsPrintRequest,
   onProgress?: (progress: LogisticsPrintProgress) => void,
   attempt = 0,
 ): Promise<LogisticsPrintResult> {
@@ -446,6 +453,10 @@ const apiHttp = {
     limit?: number;
     offset?: number;
   } = {}) => req<SalespersonEarningsResponse>(`/dashboard/salesperson-earnings${qs(filter)}`),
+  listSalespersonSales: (filter: SalespersonSalesFilter = {}) =>
+    req<SalespersonSalesResponse>(`/dashboard/salesperson-earnings/sales${qs(filter)}`),
+  suggestSalespersonSaleProducts: (filter: { from?: string; to?: string; search?: string; limit?: number } = {}) =>
+    req<SalesProductSuggestionsResponse>(`/dashboard/salesperson-earnings/products${qs(filter)}`),
   listSalespersonEarningSales: (userId: string, filter: { from?: string; to?: string; limit?: number; offset?: number } = {}) =>
     req<SalespersonEarningSalesResponse>(`/dashboard/salesperson-earnings/${encodeURIComponent(userId)}/sales${qs(filter)}`),
   refreshDashboard: () => req('/dashboard/refresh', { method: 'POST' }),
@@ -524,13 +535,27 @@ const apiHttp = {
     offset?: number;
   } = {}) => req(`/logistics-inbox${qs(filter)}`),
   printLogisticsPack: (
-    data: { orderIds: number[] },
+    data: LogisticsPrintRequest,
     onProgress?: (progress: LogisticsPrintProgress) => void,
   ) => printLogisticsPackStream(data, onProgress),
   markLogisticsOrderReady: (data: { orderId: number; pickupDate?: string; warehouseAddress?: string }) =>
     req(`/logistics-inbox/${encodeURIComponent(String(data.orderId))}/ready`, { method: 'POST', body: JSON.stringify(data) }),
   markLogisticsOrderDelivered: (data: { orderId: number }) =>
     req(`/logistics-inbox/${encodeURIComponent(String(data.orderId))}/delivered`, { method: 'POST', body: JSON.stringify(data) }),
+  /** Avance de despacho de un pedido de la tienda web (canal external). */
+  markStoreOrderStep: (data: {
+    orderId: number;
+    step: 'confirm' | 'ready' | 'ship' | 'deliver';
+    carrier?: string;
+    trackingNumber?: string;
+    trackingUrl?: string;
+  }) => {
+    const { orderId, ...body } = data;
+    return req<{ ok: boolean; orderId: number; fulfillmentStatus: string; alreadyDone: boolean }>(
+      `/logistics-inbox/${encodeURIComponent(String(orderId))}/store-step`,
+      { method: 'POST', body: JSON.stringify(body) },
+    );
+  },
   listManagedOrders: (filter: {
     companyId?: number;
     channelAccountId?: number;
@@ -602,6 +627,14 @@ const apiHttp = {
     req(`/ripley/${companyId}/logistics/manifests/${encodeURIComponent(manifestId)}/labels`, { method: 'PATCH', body: JSON.stringify(data) }),
   updateManagedOrderDate: (id: number, orderDate: string) => req(`/order-management/orders/${id}/date`, { method: 'PATCH', body: JSON.stringify({ orderDate, dateConfirmed: true, dateFinalConfirmed: true }) }),
   getManagedOrder: (id: number) => req(`/order-management/orders/${id}`),
+  /** Datos fiscales que carga el operador antes de emitir el comprobante de un pedido web. */
+  updateManagedOrderBilling: (id: number, data: {
+    kind: 'boleta' | 'factura';
+    documentType: '0' | '1' | '4' | '7' | '6';
+    documentNumber: string;
+    name: string;
+    address: string;
+  }) => req(`/order-management/orders/${id}/billing`, { method: 'PATCH', body: JSON.stringify(data) }),
   cancelManagedOrder: (id: number) => req(`/order-management/orders/${id}/cancel`, { method: 'POST' }),
   actOnManagedOrderDocument: (id: number, action: string, input: { kind?: 'factura' | 'boleta'; documentId?: number; branchId?: number; serie?: string; client?: { documentType: string; documentNumber: string; name: string; address: string } }) => req(`/order-management/orders/${id}/document/${action}`, { method: 'POST', body: JSON.stringify(input) }),
   updateManagedOrderItemCommission: (orderId: number, itemId: number, commissionAmount: number) =>
@@ -700,6 +733,7 @@ const apiHttp = {
   } = {}) => req('/catalog/sales/today/refresh', { method: 'POST', body: JSON.stringify(filter) }),
   createCatalogProduct: (data: any) => req('/products', { method: 'POST', body: JSON.stringify(data) }),
   updateCatalogProduct: (id: number, data: any) => req(`/products/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  uploadCatalogProductImage: (id: number, dataBase64: string) => req(`/products/${id}/image`, { method: 'POST', body: JSON.stringify({ dataBase64 }) }),
   archiveCatalogProduct: (id: number) => req(`/products/${id}/archive`, { method: 'POST', body: '{}' }),
   listProductListings: (id: number) => req(`/products/${id}/listings`),
   listProductAssociationCandidates: (filter: { productId: number; search?: string; companyId?: number; channelCode?: string; channelCodes?: string; availability?: 'recommended' | 'all'; limit?: number; offset?: number }) => req<ProductAssociationCandidatesResponse>(`/product-listings/association-candidates${qs(filter)}`),
@@ -785,6 +819,20 @@ const apiHttp = {
   getMercadoLibreStatus: (companyId?: number) => req(`/integrations/mercado-libre/status${qs({ companyId })}`),
   mercadoLibreConnectUrl: (companyId: number) => `/integrations/mercado-libre/${companyId}/connect`,
   disconnectMercadoLibre: (companyId: number) => req(`/companies/${companyId}/mercado-libre/disconnect`, { method: 'POST' }),
+  // Tiendas Medusa (Empresas → Canales)
+  listMedusaStores: (companyId: number) => req<MedusaStoresResponse>(`/companies/${companyId}/medusa-stores`),
+  testMedusaCredentials: (companyId: number, data: { backendUrl: string; apiKey: string }) =>
+    req<MedusaProbe>(`/companies/${companyId}/medusa-stores/test`, { method: 'POST', body: JSON.stringify(data) }),
+  connectMedusaStore: (companyId: number, data: MedusaConnectInput) =>
+    req<{ store: MedusaStore }>(`/companies/${companyId}/medusa-stores`, { method: 'POST', body: JSON.stringify(data) }),
+  updateMedusaStore: (companyId: number, accountId: number, data: MedusaStorePatch) =>
+    req<{ store: MedusaStore }>(`/companies/${companyId}/medusa-stores/${accountId}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  testMedusaStore: (companyId: number, accountId: number) =>
+    req<{ probe: MedusaProbe; store: MedusaStore }>(`/companies/${companyId}/medusa-stores/${accountId}/test`, { method: 'POST' }),
+  previewMedusaStock: (companyId: number, accountId: number) =>
+    req<MedusaStockPreview>(`/companies/${companyId}/medusa-stores/${accountId}/stock-preview`, { method: 'POST' }),
+  disconnectMedusaStore: (companyId: number, accountId: number) =>
+    req<{ store: MedusaStore }>(`/companies/${companyId}/medusa-stores/${accountId}/disconnect`, { method: 'POST' }),
   testSunatConnection: (id: number, environment: 'beta' | 'produccion') => req(`/companies/${id}/test-sunat`, { method: 'POST', body: JSON.stringify({ environment }) }),
   // Empresa activa: estado del cliente (localStorage en web)
   getActiveCompanyId: async () => { const v = localStorage.getItem('activeCompanyId'); return v ? Number(v) : null; },

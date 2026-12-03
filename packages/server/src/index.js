@@ -71,6 +71,7 @@ const ownFleetConfig = await import('./own-fleet-config.js');
 const orderSync = await import('./order-sync.js');
 const orderSyncSettings = await import('./order-sync-settings.js');
 const productService = await import('./catalog/product-service.js');
+const productImageStore = await import('./catalog/product-image-store.js');
 const listingService = await import('./catalog/listing-service.js');
 const listingSizeMismatch = await import('./catalog/listing-size-mismatch.js');
 const associationCandidateService = await import('./catalog/association-candidate-service.js');
@@ -108,6 +109,14 @@ const {
 const { combineFalabellaManifestPdfDocuments } = await import('./falabella-manifest-pdf.js');
 // Cola persistente: el request HTTP sólo encola y el worker procesa fuera del ciclo de respuesta.
 const manifestJobs = await import('./falabella-manifest-jobs.js');
+const { redactRequestPath } = await import('./request-log.js');
+const { createIntegrationApp } = await import('./integration/app.js');
+const integrationWorkers = await import('./integration/workers.js');
+const storeFulfillment = await import('./integration/store-fulfillment.js');
+const storeOrders = await import('./integration/store-orders.js');
+const integrationEvents = await import('./integration/events.js');
+const medusaAccounts = await import('./medusa/accounts.js');
+const medusaStock = await import('./medusa/stock.js');
 
 const app = new Hono();
 
@@ -122,7 +131,7 @@ app.use('*', cors({
 app.use('*', async (c, next) => {
   const t = Date.now();
   await next();
-  console.log(`[REQ] ${c.req.method} ${c.req.path} → ${c.res.status} (${Date.now() - t}ms)`);
+  console.log(`[REQ] ${c.req.method} ${redactRequestPath(c.req.path)} → ${c.res.status} (${Date.now() - t}ms)`);
 });
 
 // Better Auth: /api/auth/* (login, logout, sesión). Público (antes del guard).
@@ -183,6 +192,11 @@ app.get('/integrations/mercado-libre/callback', async (c) => {
   const location = await mercadoLibreOauth.finishMercadoLibreConnect(c.req.query());
   return c.redirect(location);
 });
+// API de integración de tiendas v1: autenticada con llave Bearer propia, no con
+// la sesión web. Va antes del guard de sesión (no está en PROTECTED_PATHS) y
+// antes del fallback SPA de SERVE_WEB.
+app.route('/api/v1', createIntegrationApp());
+
 // Guard: exige sesión solo en las rutas protegidas del API (login/estáticos quedan públicos).
 app.use('*', requireAuth());
 app.use('*', requireCsrf());
@@ -219,8 +233,11 @@ const catalogGuard = (c, next) => {
     path === '/catalog/sales/today'
     || path === '/catalog/sales/today/refresh'
     || path === '/catalog/image'
+    || path.startsWith(productImageStore.PRODUCT_IMAGE_ROUTE)
   ) {
-    const keys = path === '/catalog/image'
+    const keys = path.startsWith(productImageStore.PRODUCT_IMAGE_ROUTE)
+      ? ['productos', 'order_management', 'salesperson', 'orders_inbox', 'orders_scanner']
+      : path === '/catalog/image'
       ? ['productos', 'order_management', 'salesperson']
       : ['productos', 'order_management'];
     return requireAnyPermission(keys)(c, next);
@@ -361,6 +378,20 @@ app.get('/dashboard/product-sales', async (c) => {
 app.get('/dashboard/salesperson-earnings', async (c) => {
   try {
     const data = await salespersonEarnings.listSalespersonEarnings(c.req.query());
+    c.header('Cache-Control', 'private, no-store');
+    return ok(c, data);
+  } catch (e) { return fail(c, e, Number(e?.status || 400)); }
+});
+app.get('/dashboard/salesperson-earnings/sales', async (c) => {
+  try {
+    const data = await salespersonEarnings.listSalespersonSales(c.req.query());
+    c.header('Cache-Control', 'private, no-store');
+    return ok(c, data);
+  } catch (e) { return fail(c, e, Number(e?.status || 400)); }
+});
+app.get('/dashboard/salesperson-earnings/products', async (c) => {
+  try {
+    const data = await salespersonEarnings.suggestSalespersonSaleProducts(c.req.query());
     c.header('Cache-Control', 'private, no-store');
     return ok(c, data);
   } catch (e) { return fail(c, e, Number(e?.status || 400)); }
@@ -533,6 +564,21 @@ app.post('/logistics-inbox/:orderId/delivered', async (c) => {
     }));
   } catch (e) {
     return fail(c, e, 400, { operation: 'logistics.manual-delivered' });
+  }
+});
+
+// Avance de despacho de pedidos de la tienda web: confirmar, listo, enviado, entregado.
+app.post('/logistics-inbox/:orderId/store-step', async (c) => {
+  try {
+    const user = c.get('user');
+    const body = await c.req.json().catch(() => ({}));
+    return ok(c, await storeFulfillment.markStoreOrderStep({
+      ...body,
+      orderId: c.req.param('orderId'),
+      markedBy: user?.email || user?.name || null,
+    }));
+  } catch (e) {
+    return fail(c, e, 400, { operation: 'logistics.store-step' });
   }
 });
 
@@ -857,10 +903,27 @@ for (const action of ['emit', 'refresh', 'reissue', 'pdf', 'xml']) {
       if (!['factura', 'boleta'].includes(input.kind)) return fail(c, new Error('Tipo de comprobante inválido.'), 400);
       const permission = input.kind === 'factura' ? 'facturas' : 'boletas';
       if (!userHasPermission(c.get('user'), permission)) return c.json({ error: 'No tienes permiso para este comprobante.' }, 403);
-      return ok(c, await orderDocuments.actOnOrderDocument(order.id, action, input, c.get('user')?.id, core));
+      const result = await orderDocuments.actOnOrderDocument(order.id, action, input, c.get('user')?.id, core);
+      if (order.channelCode === 'external' && ['emit', 'refresh', 'reissue'].includes(action)) {
+        // Publica document.* a la tienda sin esperar al reconciliador.
+        integrationEvents.reconcileOrderDocuments(core.pool, order.id)
+          .catch((error) => console.error('[integracion:documentos]', order.id, error?.message || error));
+      }
+      return ok(c, result);
     } catch (e) { return fail(c, e, 400); }
   });
 }
+// Datos fiscales que el operador carga en un pedido de la tienda web antes de emitir.
+app.patch('/order-management/orders/:id/billing', requireAnyPermission(['boletas', 'facturas']), async (c) => {
+  try {
+    const body = await c.req.json();
+    const kindPermission = body?.kind === 'factura' ? 'facturas' : 'boletas';
+    if (!userHasPermission(c.get('user'), kindPermission)) return c.json({ error: 'No tienes permiso para este comprobante.' }, 403);
+    const updated = await storeOrders.updateExternalOrderBilling(c.req.param('id'), body, { actorUserId: c.get('user')?.id });
+    if (!updated) return c.json({ error: 'Pedido no encontrado.' }, 404);
+    return ok(c, await orderManagement.getOrder(Number(c.req.param('id'))));
+  } catch (e) { return fail(c, e, 400); }
+});
 app.post('/order-management/orders/:id/cancel', requirePermission('order_management'), async (c) => {
   try {
     const order = await orderManagement.cancelManualOrder(Number(c.req.param('id')), {
@@ -923,8 +986,44 @@ app.get('/products/listing-size-mismatches', async (c) => {
   try { return ok(c, await listingSizeMismatch.listListingSizeMismatches()); }
   catch (e) { return fail(c, e, Number(e?.status || 400)); }
 });
+// Si llega una foto externa (Falabella, Ripley...), se copia al almacenamiento propio.
+// Si la copia falla, se conserva la URL externa para no bloquear la edición.
+async function keepOwnProductImage(product, actorUserId) {
+  const source = String(product?.imageUrl || '').trim();
+  if (!product?.id || !/^https:\/\//i.test(source)) return product;
+  try {
+    const mirrored = await productImageStore.mirrorProductImage(product.id, source, {
+      download: shippingLabelSheet.fetchPublicProductImage,
+    });
+    return productService.updateProduct(product.id, { imageUrl: mirrored.url }, actorUserId);
+  } catch (error) {
+    console.warn(JSON.stringify({ event: 'catalog.product_image.mirror_failed', productId: product.id, error: String(error?.message || error) }));
+    return product;
+  }
+}
+app.get(`${productImageStore.PRODUCT_IMAGE_ROUTE}:productId/:file`, async (c) => {
+  try {
+    const image = await productImageStore.readProductImage(`${c.req.param('productId')}/${c.req.param('file')}`);
+    c.header('Content-Type', image.mimeType);
+    // La ruta lleva el hash del contenido: una foto nueva siempre tiene otra URL.
+    c.header('Cache-Control', 'private, max-age=31536000, immutable');
+    return c.body(image.bytes);
+  } catch (e) { return fail(c, e, Number(e?.status || 404)); }
+});
+app.post('/products/:id/image', async (c) => {
+  try {
+    const productId = c.req.param('id');
+    const current = await productService.getProduct(productId);
+    if (!current) return c.json({ error: 'Producto no encontrado.' }, 404);
+    const stored = await productImageStore.storeProductImage(current.id, productImageStore.decodeUploadedImage(await c.req.json()));
+    return ok(c, await productService.updateProduct(current.id, { imageUrl: stored.url }, c.get('user')?.id));
+  } catch (e) { return fail(c, e, Number(e?.status || 400)); }
+});
 app.post('/products', async (c) => {
-  try { return ok(c, await productService.createProduct(await c.req.json(), c.get('user')?.id), 201); }
+  try {
+    const actorUserId = c.get('user')?.id;
+    return ok(c, await keepOwnProductImage(await productService.createProduct(await c.req.json(), actorUserId), actorUserId), 201);
+  }
   catch (e) { return fail(c, e, Number(e?.status || 400)); }
 });
 app.get('/products/:id', async (c) => {
@@ -953,7 +1052,12 @@ app.post('/products/:id/activity', async (c) => {
   } catch (e) { return fail(c, e, Number(e?.status || 400)); }
 });
 app.patch('/products/:id', async (c) => {
-  try { return ok(c, await productService.updateProduct(c.req.param('id'), await c.req.json(), c.get('user')?.id)); }
+  try {
+    const actorUserId = c.get('user')?.id;
+    const input = await c.req.json();
+    const product = await productService.updateProduct(c.req.param('id'), input, actorUserId);
+    return ok(c, input.imageUrl !== undefined ? await keepOwnProductImage(product, actorUserId) : product);
+  }
   catch (e) { return fail(c, e, Number(e?.status || 400)); }
 });
 app.put('/products/:id/returns/:orderId/incident', async (c) => {
@@ -1449,6 +1553,38 @@ app.get('/integrations/mercado-libre/:companyId/connect', requirePermission('com
 app.post('/companies/:id/mercado-libre/disconnect', requirePermission('companies'), async (c) => {
   try { return ok(c, await mercadoLibreOauth.disconnectMercadoLibre(c.req.param('id'))); }
   catch (e) { return fail(c, e, Number(e?.status || 400)); }
+});
+// ── Tiendas Medusa: alta y gestión desde Empresas → Canales (docs/medusa-channel.md) ──
+const medusaStatus = (e) => Number(e?.status) || (['MedusaStoreError', 'UrlGuardError'].includes(e?.name) ? 400 : 500);
+const medusaBody = async (c) => c.req.json().catch(() => ({}));
+app.get('/companies/:id/medusa-stores', requirePermission('companies'), async (c) => {
+  try { return ok(c, await medusaAccounts.listMedusaStores(core.pool, c.req.param('id'))); }
+  catch (e) { return fail(c, e, medusaStatus(e)); }
+});
+app.post('/companies/:id/medusa-stores', requirePermission('companies'), async (c) => {
+  try { return ok(c, await medusaAccounts.connectMedusaStore(core.pool, c.req.param('id'), await medusaBody(c)), 201); }
+  catch (e) { return fail(c, e, medusaStatus(e)); }
+});
+// Probar URL + clave antes de guardar (formulario de alta).
+app.post('/companies/:id/medusa-stores/test', requirePermission('companies'), async (c) => {
+  try { return ok(c, await medusaAccounts.testMedusaCredentials(core.pool, c.req.param('id'), await medusaBody(c))); }
+  catch (e) { return fail(c, e, medusaStatus(e)); }
+});
+app.patch('/companies/:id/medusa-stores/:accountId', requirePermission('companies'), async (c) => {
+  try { return ok(c, await medusaAccounts.updateMedusaStore(core.pool, c.req.param('id'), c.req.param('accountId'), await medusaBody(c))); }
+  catch (e) { return fail(c, e, medusaStatus(e)); }
+});
+app.post('/companies/:id/medusa-stores/:accountId/test', requirePermission('companies'), async (c) => {
+  try { return ok(c, await medusaAccounts.testMedusaStore(core.pool, c.req.param('id'), c.req.param('accountId'))); }
+  catch (e) { return fail(c, e, medusaStatus(e)); }
+});
+app.post('/companies/:id/medusa-stores/:accountId/stock-preview', requirePermission('companies'), async (c) => {
+  try { return ok(c, await medusaStock.previewMedusaStock(core.pool, c.req.param('id'), c.req.param('accountId'))); }
+  catch (e) { return fail(c, e, medusaStatus(e)); }
+});
+app.post('/companies/:id/medusa-stores/:accountId/disconnect', requirePermission('companies'), async (c) => {
+  try { return ok(c, await medusaAccounts.disconnectMedusaStore(core.pool, c.req.param('id'), c.req.param('accountId'))); }
+  catch (e) { return fail(c, e, medusaStatus(e)); }
 });
 app.post('/companies/:id/test-sunat', requirePermission('companies'), async (c) => {
   try { const { environment } = await c.req.json(); return ok(c, await core.testSunatConnection(Number(c.req.param('id')), environment)); }
@@ -2342,4 +2478,5 @@ serve({ fetch: app.fetch, port }, (info) => {
   stockJobs.startStockReconciliationCron();
   stockJobs.startStockJobWorker();
   marketplaceMutationJobs.startMarketplaceMutationWorker();
+  integrationWorkers.startIntegrationWorkers();
 });

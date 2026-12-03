@@ -1,6 +1,6 @@
 import { useDeferredValue, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
   CheckCircle2,
@@ -14,12 +14,18 @@ import { BandejaVersionPicker } from './BandejaVersionPicker';
 import { logIdFromUnknown } from '../lib/api-error';
 import { sellerShortName } from '../lib/seller-name';
 import { useOperatorSnackbar } from '../components/OperatorSnackbar';
+import type { LogisticsPrintRequest } from '../lib/apiHttp';
+import type { StoreLabelSelection } from '../lib/shalom-label';
+import { StoreShippingLabelDialog } from '../components/StoreShippingLabelDialog';
+import { WorkLoader } from '../components/WorkLoader';
+import OrderDocumentPanel, { type OrderDocumentData } from '../components/OrderDocumentPanel';
 import {
   applyLogisticsDeliveredToInbox,
   applyLogisticsReadyToInbox,
   bandejaDeadlineFilter,
   canPrintLogisticsLabel,
   formatBandejaDeadlineDate,
+  isStoreApiOrder,
   logisticsBulkDeliverConfirmCopy,
   logisticsBulkDeliverSummary,
   logisticsBulkReadyActionLabel,
@@ -58,6 +64,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '../components/ui/dialog';
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../components/ui/sheet';
 import {
   BANDEJA_PROTOTYPE_VARIANTS,
   BANDEJA_STAGE_FILTERS,
@@ -129,6 +136,7 @@ export default function BandejaLogistica() {
   const { can, canWrite, loading: permissionsLoading } = usePermissions();
   const canDispatch = !permissionsLoading && (canWrite('orders_inbox') || canWrite('order_management'));
   const canSync = !permissionsLoading && can('order_management');
+  const canViewDocuments = canSync && (can('boletas') || can('facturas'));
 
   const [stage, setStage] = useState<LogisticsStage>('pending');
   const [channelCode, setChannelCode] = useState<'all' | LogisticsChannel>('all');
@@ -138,12 +146,15 @@ export default function BandejaLogistica() {
   const [searchInput, setSearchInput] = useState('');
   const search = useDeferredValue(searchInput.trim());
   const [labelSelection, setLabelSelection] = useState<Set<number> | null>(null);
+  const [storeLabelOrder, setStoreLabelOrder] = useState<LogisticsOrder | null>(null);
   const [readyOrder, setReadyOrder] = useState<LogisticsOrder | null>(null);
   const [bulkReady, setBulkReady] = useState<LogisticsOrder[] | null>(null);
   const [deliverOrder, setDeliverOrder] = useState<LogisticsOrder | null>(null);
   const [bulkDeliver, setBulkDeliver] = useState<LogisticsOrder[] | null>(null);
   const [notice, setNotice] = useState<InboxNotice | null>(null);
   const [conversationOrder, setConversationOrder] = useState<LogisticsOrder | null>(null);
+  const [documentOrder, setDocumentOrder] = useState<LogisticsOrder | null>(null);
+  const documentsTrigger = useRef<HTMLButtonElement | null>(null);
   const [bulkProgress, setBulkProgress] = useState(0);
   const [busyOrderId, setBusyOrderId] = useState<number | null>(null);
   const printPreviewRef = useRef<Window | null>(null);
@@ -164,6 +175,10 @@ export default function BandejaLogistica() {
     placeholderData: keepPreviousData,
     staleTime: 15_000,
     refetchInterval: 60_000,
+  });
+  const documentQuery = useQuery<OrderDocumentData>({
+    queryKey: ['order-documents', documentOrder?.id],
+    queryFn: documentOrder && canViewDocuments ? () => api.getManagedOrder(documentOrder.id) : skipToken,
   });
 
   const now = new Date();
@@ -233,8 +248,8 @@ export default function BandejaLogistica() {
   };
 
   const printMutation = useMutation({
-    mutationFn: (orderIds: number[]) => api.printLogisticsPack(
-      { orderIds },
+    mutationFn: (data: LogisticsPrintRequest) => api.printLogisticsPack(
+      data,
       (progress) => updatePdfPreviewProgress(printPreviewRef.current, progress),
     ),
     onSuccess: (result) => {
@@ -252,6 +267,7 @@ export default function BandejaLogistica() {
         refs: [],
       });
       setLabelSelection(null);
+      setStoreLabelOrder(null);
       void invalidate();
     },
     onError: (error) => {
@@ -261,11 +277,16 @@ export default function BandejaLogistica() {
     onSettled: () => setBusyOrderId(null),
   });
 
-  const printOrders = (targets: LogisticsOrder[]) => {
+  const printOrders = (targets: LogisticsOrder[], storeLabel?: StoreLabelSelection) => {
     if (printMutation.isPending) return;
     const printable = targets.filter(canPrintLogisticsLabel);
     if (!printable.length) {
       if (targets.some(logisticsRipleyLabelSoon)) showSnackbar({ message: RIPLEY_LABEL_SOON_COPY });
+      return;
+    }
+    if (!storeLabel && printable.length === 1 && isStoreApiOrder(printable[0])) {
+      printMutation.reset();
+      setStoreLabelOrder(printable[0]);
       return;
     }
     const preview = openPdfPreviewTab(printable.length);
@@ -276,7 +297,7 @@ export default function BandejaLogistica() {
     printPreviewRef.current = preview;
     setBusyOrderId(printable.length === 1 ? printable[0].id : null);
     setNotice(null);
-    printMutation.mutate(printable.map((order) => order.id));
+    printMutation.mutate({ orderIds: printable.map((order) => order.id), storeLabel });
   };
 
   const markOrderReady = (order: LogisticsOrder) => {
@@ -472,6 +493,10 @@ export default function BandejaLogistica() {
     toggleLabel,
     unreadMessages: unreadQuery.data?.counts || {},
     openConversation: (order) => setConversationOrder(order),
+    openDocuments: canViewDocuments ? (order, trigger) => {
+      documentsTrigger.current = trigger;
+      setDocumentOrder(order);
+    } : undefined,
     emptyCopy: logisticsEmptyCopy(
       stage,
       stage === 'shipped' ? null : bandejaDeadlineFilter(urgency),
@@ -489,6 +514,41 @@ export default function BandejaLogistica() {
     <div>
       {notice && <InboxStatusNotice notice={notice} />}
       {body}
+      {storeLabelOrder && (
+        <StoreShippingLabelDialog
+          key={storeLabelOrder.id}
+          order={storeLabelOrder}
+          onClose={() => setStoreLabelOrder(null)}
+          busy={printMutation.isPending}
+          submitError={printMutation.isError ? noticeFromError(printMutation.error, 'No se pudo armar la impresión.').message : null}
+          onPrint={(selection) => printOrders([storeLabelOrder], selection)}
+        />
+      )}
+      <Sheet open={Boolean(documentOrder) && canViewDocuments} onOpenChange={(open) => !open && setDocumentOrder(null)}>
+        <SheetContent
+          className="overflow-y-auto"
+          onCloseAutoFocus={(event) => {
+            if (documentsTrigger.current?.isConnected) {
+              event.preventDefault();
+              documentsTrigger.current.focus();
+            }
+          }}
+        >
+          <SheetHeader className="border-b px-6 py-5 pr-12">
+            <SheetTitle>Comprobantes</SheetTitle>
+            <SheetDescription>Pedido {documentOrder?.externalOrderNumber}</SheetDescription>
+          </SheetHeader>
+          <div className="p-6">
+            {documentQuery.isPending ? (
+              <WorkLoader label="Cargando comprobantes" />
+            ) : documentQuery.isError ? (
+              <p role="alert" className="text-sm text-destructive">{documentQuery.error.message}</p>
+            ) : (
+              <OrderDocumentPanel key={documentQuery.data.id} order={documentQuery.data} onUpdated={invalidate} />
+            )}
+          </div>
+        </SheetContent>
+      </Sheet>
       {import.meta.env.DEV && !['A', 'B', 'C'].includes(variant) && (
         <BandejaVersionPicker current={visualVariant?.key || layout} />
       )}

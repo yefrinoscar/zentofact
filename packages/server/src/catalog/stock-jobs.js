@@ -388,9 +388,9 @@ export const JOB_BUCKET_SQL = `case
               else j.status
             end`;
 
-// Los que requieren atención van primero, para que no los tape el ruido de
-// los jobs que se actualizan solos con cada corrida del worker.
-const JOB_ATTENTION_ORDER_SQL = `case when j.status in ('failed', 'skipped') then 0 else 1 end, j.updated_at desc`;
+// Lo más reciente primero, por fecha del pedido. Los que requieren atención
+// tienen su propia pestaña ("Requiere atención"); no se suben al tope de "Todos".
+const JOB_LIST_ORDER_SQL = `order_row.ordered_at desc nulls last, j.id desc`;
 
 const JOB_STATUS_FILTERS = ['all', 'done', 'cancelled', 'pending', 'processing', 'failed', 'skipped', 'warning'];
 
@@ -443,7 +443,7 @@ export async function listStockJobs(input = {}, db) {
      ${JOB_REVERSAL_LATERAL}
      ${ITEM_SUMMARY_LATERAL}
      where ${filterSql}
-     order by ${JOB_ATTENTION_ORDER_SQL}
+     order by ${JOB_LIST_ORDER_SQL}
      limit $3 offset $4`,
     [INVENTORY_LISTEN_FROM_AT, status, pageSize, (page - 1) * pageSize],
   );

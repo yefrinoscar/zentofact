@@ -3,6 +3,9 @@ import falabellaLogo from '../assets/falabella.png';
 import mercadoLibreLogo from '../assets/mercado-libre.svg';
 import ripleyBadge from '../assets/ripley.svg';
 import ripleyWordmark from '../assets/logo-blanco.svg';
+import limboLogo from '../assets/limbo.svg';
+import resetLogo from '../assets/reset.svg';
+import { storeBrandOf } from '@/lib/store-channel';
 
 const SIZE = {
   xs: 'size-4',
@@ -20,6 +23,7 @@ export function ChannelMark({
   size = 'sm',
   title,
   ripley = 'badge',
+  storeBrand,
 }: {
   code?: string | null;
   name?: string | null;
@@ -27,10 +31,13 @@ export function ChannelMark({
   size?: ChannelMarkSize;
   title?: string;
   ripley?: 'badge' | 'wordmark';
+  /** Marca de tienda web que manda el API (limbo / reset) para pedidos del canal external. */
+  storeBrand?: string | null;
 }) {
   const value = String(code || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
   const compact = value.replace(/_/g, '');
   const box = SIZE[size];
+  const brand = compact === 'limbo' ? 'limbo' : compact === 'reset' ? 'reset' : storeBrandOf({ channelCode: value, channelName: name, storeBrand });
   const label = title || name || (
     compact === 'falabella' ? 'Falabella'
       : compact === 'ripley' ? 'Ripley'
@@ -68,6 +75,30 @@ export function ChannelMark({
         src={ripleyBadge}
         alt=""
         title={label}
+        className={cn(box, 'shrink-0 overflow-hidden rounded-[3px] object-contain', className)}
+      />
+    );
+  }
+
+  if (brand === 'limbo') {
+    return (
+      <img
+        src={limboLogo}
+        alt=""
+        title={title || 'limbo.pe'}
+        aria-label="limbo.pe"
+        className={cn(box, 'shrink-0 overflow-hidden rounded-[3px] border border-zinc-200 bg-white object-contain', className)}
+      />
+    );
+  }
+
+  if (brand === 'reset') {
+    return (
+      <img
+        src={resetLogo}
+        alt=""
+        title={title || 'reset.pe'}
+        aria-label="reset.pe"
         className={cn(box, 'shrink-0 overflow-hidden rounded-[3px] object-contain', className)}
       />
     );

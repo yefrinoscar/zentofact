@@ -53,7 +53,8 @@ test('la impresión pide ids concretos y tope', () => {
 });
 
 class InboxDb {
-  constructor() {
+  constructor(dateRows = [{ date: '2026-09-08', count: 2 }]) {
+    this.dateRows = dateRows;
     this.queries = [];
   }
 
@@ -73,7 +74,7 @@ class InboxDb {
       return { rows: [{ pending_count: 2, ready_count: 1, ready_unprinted_count: 1, shipped_count: 0 }] };
     }
     if (compact.includes('as date') && compact.includes('group by 1')) {
-      return { rows: [{ date: '2026-09-08', count: 2 }] };
+      return { rows: this.dateRows };
     }
     return {
       rows: [{
@@ -132,12 +133,12 @@ test('lista la bandeja con conteos por etapa y productos', async () => {
   const dateSql = inboxSql(db, 'group by 1');
   assert.match(listSql, /fulfillment_status = any/);
   assert.match(listSql, /::date >= /);
-  assert.match(listSql, /ch\.code = 'manual'/);
+  assert.match(listSql, /ch\.code in \('manual', 'external'\) and o\.promised_shipping_at is null/);
   assert.match(listSql, /p\.main_sku/);
   assert.match(listSql, /warehouse_address/);
   assert.match(listSql, /falabella_orders fo/);
   assert.match(countSql, /::date >= /);
-  assert.match(countSql, /ch\.code = 'manual'/);
+  assert.match(countSql, /ch\.code in \('manual', 'external'\)/);
   assert.match(countSql, /falabella_orders fo/);
   assert.match(countSql, /ready_unprinted_count/);
   assert.match(countSql, /logistics_label_prints/);
@@ -212,6 +213,39 @@ test('imprime solo la etiqueta manual', async () => {
   assert.ok(record, 'registra la impresión');
   assert.deepEqual(record.params[0], [10]);
   assert.equal(record.params[1], 'operator@zentofact.local');
+});
+
+test('imprime y registra la etiqueta del pedido web y omite recojos y pedidos retenidos', async () => {
+  const delivery = printRow({ id: 10, channel_code: 'external' });
+  const pickup = printRow({ id: 11, channel_code: 'external', shipping: { type: 'recojo' } });
+  const held = printRow({ id: 12, channel_code: 'external', metadata: { storeCancellationHoldAt: '2026-09-02T00:00:00Z' } });
+  const db = new PrintDb([delivery, pickup, held]);
+  const result = await printLogisticsPack({ orderIds: [10, 11, 12], printedBy: 'operadora' }, { db });
+  assert.equal(result.labelCount, 1);
+  assert.equal(result.orderCount, 1);
+  assert.deepEqual(result.skipped.map((entry) => entry.id), [11, 12]);
+  assert.deepEqual(db.queries.find((entry) => entry.sql.includes('insert into logistics_label_prints')).params, [[10], 'operadora']);
+});
+
+test('valida la agencia Shalom y guarda los datos de la etiqueta del pedido web', async () => {
+  const order = printRow({ channel_code: 'external' });
+  const db = new PrintDb([order]);
+  const originalQuery = db.query.bind(db);
+  db.query = async (sql, params) => {
+    if (sql.includes('update orders o')) {
+      const shipping = { ...order.shipping, ...JSON.parse(params[1]) };
+      await originalQuery(sql, params);
+      return { rows: [{ shipping }] };
+    }
+    return originalQuery(sql, params);
+  };
+  const details = { name: 'Lucía García', dni: '00000123', phone: '900000001', sede: 'Agencia Wanchaq' };
+  await assert.rejects(printLogisticsPack({ orderIds: [10], storeLabel: { kind: 'shalom', details: { ...details, dni: '123' } } }, { db }), /DNI de 8 dígitos/);
+  const result = await printLogisticsPack({ orderIds: [10], storeLabel: { kind: 'shalom', details } }, { db });
+  const saved = db.queries.find((entry) => entry.sql.includes('update orders o'));
+  assert.deepEqual(JSON.parse(saved.params[1]), { carrier: 'shaloom', shalom: details });
+  const pdf = await PDFDocument.load(Buffer.from(result.base64, 'base64'));
+  assert.ok(pdf.getPage(0).getWidth() > pdf.getPage(0).getHeight());
 });
 
 test('informa qué etiqueta está procesando mientras arma el PDF', async () => {
@@ -394,6 +428,20 @@ test('filtra por una fecha concreta de plazo', async () => {
   assert.deepEqual(result.counts.dates, [{ date: '2026-09-08', count: 2 }]);
   assert.throws(() => parseLogisticsInboxFilters({ deadline: '08-09' }), /Fecha/);
   assert.throws(() => parseLogisticsInboxFilters({ deadline: '2026-13-40' }), /Fecha/);
+});
+
+test('los pedidos propios sin fecha cuentan como «sin-plazo», nunca como "null"', async () => {
+  const db = new InboxDb([{ date: '2026-09-08', count: 2 }, { date: null, count: 3 }]);
+  const result = await listLogisticsInbox({ stage: 'pending' }, db, { ripleyEnabled: true });
+  assert.deepEqual(result.counts.dates, [{ date: '2026-09-08', count: 2 }, { date: 'sin-plazo', count: 3 }]);
+
+  const filtered = new InboxDb();
+  await listLogisticsInbox({ stage: 'pending', deadline: 'sin-plazo' }, filtered, { ripleyEnabled: true });
+  assert.equal(parseLogisticsInboxFilters({ deadline: 'sin-plazo' }).deadline, 'sin-plazo');
+  const listSql = inboxSql(filtered, 'fulfillment_status = any');
+  assert.match(listSql, /ch\.code in \('manual', 'external'\) and o\.promised_shipping_at is null/);
+  assert.doesNotMatch(listSql, /::date = \$/);
+  assert.throws(() => parseLogisticsInboxFilters({ deadline: 'null' }), /Fecha/);
 });
 
 test('bloquea un lote que incluye Ripley antes de imprimir', async () => {

@@ -3,6 +3,9 @@ import { useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ban, ImageIcon, Loader2, Maximize2, Search } from 'lucide-react';
 import falabellaLogo from '../assets/falabella.png';
+import limboLogo from '../assets/limbo.svg';
+import resetLogo from '../assets/reset.svg';
+import { storeBrandOf } from '../lib/store-channel';
 import ripleyLogo from '../assets/logo-blanco.svg';
 import api from '../lib/api';
 import { copyText } from '../lib/clipboard';
@@ -142,8 +145,15 @@ function kindBadgeClass(kind: CancellationKind) {
     : 'border-slate-200 bg-slate-100 text-slate-700';
 }
 
-function ChannelMark({ code }: { code?: string | null }) {
+function ChannelMark({ code, name }: { code?: string | null; name?: string | null }) {
   const value = String(code || '').trim().toLowerCase();
+  const brand = storeBrandOf({ channelCode: value, channelName: name });
+  if (brand === 'limbo') {
+    return <img src={limboLogo} alt="limbo.pe" title="limbo.pe" className="size-5 shrink-0 rounded-sm border border-zinc-200 bg-white object-contain" />;
+  }
+  if (brand === 'reset') {
+    return <img src={resetLogo} alt="reset.pe" title="reset.pe" className="size-5 shrink-0 rounded-sm object-contain" />;
+  }
   if (value === 'falabella') {
     return <img src={falabellaLogo} alt="Falabella" title="Falabella" className="size-5 shrink-0 rounded-sm object-contain" />;
   }
@@ -155,7 +165,7 @@ function ChannelMark({ code }: { code?: string | null }) {
     );
   }
   return (
-    <span className="grid size-5 shrink-0 place-items-center rounded-sm bg-teal-100 text-[9px] font-bold text-teal-800" title="Venta manual" aria-label="Venta manual">
+    <span className="grid size-5 shrink-0 place-items-center rounded-sm bg-teal-100 text-[9px] font-bold text-teal-800" title={name || 'Venta manual'} aria-label={name || 'Venta manual'}>
       M
     </span>
   );
@@ -520,7 +530,7 @@ export default function Cancelados() {
                     <TableRow key={order.id}>
                       <TableCell>
                         <div className="flex items-start gap-2">
-                          <ChannelMark code={order.channelCode} />
+                          <ChannelMark code={order.channelCode} name={order.channelName} />
                           <div className="min-w-0 space-y-1">
                             {order.companyName ? (
                               <Badge

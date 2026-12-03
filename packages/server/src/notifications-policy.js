@@ -11,6 +11,7 @@ export const NOTIFICATION_KINDS = Object.freeze({
   productLowStock: 'product_low_stock',
   marketplaceMutation: 'marketplace_mutation',
   stockDiscountFailed: 'stock_discount_failed',
+  medusaStoreIssue: 'medusa_store_issue',
 });
 
 export const PRODUCT_SOLD_OUT_WINDOW_DAYS = 7;
@@ -32,6 +33,7 @@ const KIND_PERMISSION = {
   [NOTIFICATION_KINDS.productLowStock]: ['productos', 'order_management'],
   [NOTIFICATION_KINDS.marketplaceMutation]: 'productos',
   [NOTIFICATION_KINDS.stockDiscountFailed]: 'productos',
+  [NOTIFICATION_KINDS.medusaStoreIssue]: ['companies', 'orders_inbox'],
 };
 
 const SEVERITY_RANK = {
@@ -226,12 +228,48 @@ export function buildStockDiscountFailedNotification({
   };
 }
 
+/**
+ * Tiendas Medusa con problemas: clave rechazada (endpoint desactivado),
+ * entregas fallidas (despacho o comprobantes) y pedidos que la tienda
+ * despachó, canceló o reembolsó por su cuenta.
+ */
+export function buildMedusaStoreIssueNotification({
+  disabledStores = 0,
+  failedDeliveries = 0,
+  manualOrders = 0,
+  companyId = null,
+  updatedAt,
+} = {}) {
+  const disabled = Number(disabledStores) || 0;
+  const failed = Number(failedDeliveries) || 0;
+  const manual = Number(manualOrders) || 0;
+  const total = disabled + failed + manual;
+  if (total < 1) return null;
+  const parts = [];
+  if (disabled > 0) parts.push(disabled === 1 ? 'una tienda rechazó su clave' : `${countLabel(disabled)} tiendas rechazaron su clave`);
+  if (failed > 0) parts.push(failed === 1 ? 'un envío a la tienda falló' : `${countLabel(failed)} envíos a la tienda fallaron`);
+  if (manual > 0) parts.push(manual === 1 ? 'un pedido se despachó, canceló o reembolsó desde la tienda' : `${countLabel(manual)} pedidos se despacharon, cancelaron o reembolsaron desde la tienda`);
+  return {
+    id: `medusa_store_issue:${disabled}:${failed}:${manual}`,
+    kind: NOTIFICATION_KINDS.medusaStoreIssue,
+    severity: disabled > 0 || failed > 0 ? NOTIFICATION_SEVERITIES.critical : NOTIFICATION_SEVERITIES.warning,
+    permission: KIND_PERMISSION[NOTIFICATION_KINDS.medusaStoreIssue],
+    title: 'Tiendas Medusa requieren atención',
+    body: `${parts.join(' · ')}. Revisa Empresas → Canales → Tiendas Medusa.`,
+    href: companyId ? `/companies/${companyId}` : '/companies',
+    moduleLabel: 'Canales',
+    count: total,
+    createdAt: isoOrNull(updatedAt),
+  };
+}
+
 export function collectLiveNotifications({
   failedEmissions = { count: 0 },
   lowInsumos = [],
   overdueBandeja = { count: 0 },
   stockProducts = [],
   stockDiscountFailures = { count: 0 },
+  medusaIssues = null,
 } = {}) {
   const items = [];
   const emission = buildEmissionFailedNotification(failedEmissions);
@@ -248,6 +286,8 @@ export function collectLiveNotifications({
   }
   const discounts = buildStockDiscountFailedNotification(stockDiscountFailures);
   if (discounts) items.push(discounts);
+  const medusa = medusaIssues ? buildMedusaStoreIssueNotification(medusaIssues) : null;
+  if (medusa) items.push(medusa);
   return items;
 }
 

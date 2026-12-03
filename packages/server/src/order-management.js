@@ -6,6 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { MARKETPLACE_RAW_IMAGE_SQL } from './catalog/item-image.js';
 import { stockPhase } from './catalog/stock-phase.js';
 import { applyInventoryMovement, applyInventoryPendingReturn } from './catalog/inventory-service.js';
+import { STORE_BRAND_SQL, isStoreBrandCode } from './store-brand.js';
 
 export const DOCUMENT_REQUIREMENTS = ['disabled', 'optional', 'required'];
 export const DOCUMENT_TYPE_POLICIES = ['automatic', 'boleta', 'factura', 'customer_choice'];
@@ -253,7 +254,7 @@ const ACCOUNT_RETURNING = `
 
 async function accountWithChannel(db, accountId, options) {
   const result = await db.query(
-    `select a.*, ch.code as channel_code, ch.name as channel_name
+    `select a.*, ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name
      from order_channel_accounts a
      join order_channels ch on ch.id=a.channel_id
      where a.id=$1`,
@@ -401,7 +402,7 @@ export async function listOrderChannelAccounts(filters = {}, db) {
     where.push(`a.active=$${values.length}`);
   }
   const result = await target.query(
-    `select a.*, ch.code as channel_code, ch.name as channel_name
+    `select a.*, ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name
      from order_channel_accounts a
      join order_channels ch on ch.id=a.channel_id
      ${where.length ? `where ${where.join(' and ')}` : ''}
@@ -547,6 +548,7 @@ function normalizeOrderRow(row) {
     channelCode: row.channel_code,
     channelName: row.channel_name,
     channelAccountName: row.channel_account_name,
+    storeBrand: row.store_brand || null,
     externalOrderId: row.external_order_id,
     externalOrderNumber: row.external_order_number,
     orderStatus: row.order_status,
@@ -941,16 +943,15 @@ export async function ingestOrder(input, db) {
 }
 
 /**
- * Comisión de un Pedido de vendedor: la de cada línea (corregida en la línea o, si no, la del
- * catálogo) por unidad, tenga o no Producto enlazado; si ninguna línea la tiene, el % del vendedor.
+ * Comisión de un Pedido de vendedor: la registrada en cada línea (copiada del catálogo al
+ * enlazarla, o corregida a mano) por unidad; si ninguna línea la tiene, el % del vendedor
+ * registrado en el Pedido. Cambiar el catálogo o el % del vendedor no altera Pedidos pasados.
  */
 export const SALESPERSON_COMMISSION_SQL = `coalesce(
-    (select sum(coalesce(oi.commission_amount, p.commission_amount) * oi.quantity)
-     from order_items oi left join products p on p.id=oi.product_id
+    (select sum(oi.commission_amount * oi.quantity)
+     from order_items oi
    where oi.order_id=o.id),
-  round(coalesce(o.total, 0) * coalesce(
-    (select u.commission_percent from "user" u where u.id=o.created_by), 0
-  ) / 100, 2)
+  round(coalesce(o.total, 0) * coalesce(o.salesperson_commission_percent, 0) / 100, 2)
 )`;
 
 const ORDER_CREATOR_SELECT = `nullif(trim(creator.name), '') as created_by_name, creator.role as created_by_role`;
@@ -1074,8 +1075,10 @@ function orderListConditions(filters, { includeChannel = true, includeFulfillmen
     where.push(`o.channel_account_id=$${values.length}`);
   }
   if (includeChannel && filters.channelCode) {
-    values.push(channelCode(filters.channelCode));
-    where.push(`ch.code=$${values.length}`);
+    // limbo / reset son tiendas web (canal external) y filtran por su marca.
+    const code = channelCode(filters.channelCode);
+    values.push(code);
+    where.push(isStoreBrandCode(code) ? `${STORE_BRAND_SQL}=$${values.length}` : `ch.code=$${values.length}`);
   }
   if (filters.orderStatus) {
     values.push(enumValue(filters.orderStatus, ORDER_STATUSES, 'orderStatus'));
@@ -1137,8 +1140,9 @@ export async function listOrders(filters = {}, db) {
   const orderBy = orderListSort(filters.sortBy, filters.sortDir);
   values.push(limit, offset);
   const result = await target.query(
-    `select o.*, ch.code as channel_code, ch.name as channel_name,
+    `select o.*, ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name,
        a.display_name as channel_account_name,
+       ${STORE_BRAND_SQL} as store_brand,
        ${ORDER_CREATOR_SELECT},
        ${salesOnly ? `${SALESPERSON_COMMISSION_SQL} as commission,` : ''}
        ${withItems ? 'lines.items,' : ''}
@@ -1175,7 +1179,8 @@ export async function summarizeOrders(filters = {}, db) {
   const target = db || (await loadCore()).pool;
   const { values, where } = orderListConditions(filters, { includeChannel: false, includeFulfillment: false });
   const result = await target.query(
-    `select ch.code as channel_code, ch.name as channel_name, o.fulfillment_status,
+    `select ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name, o.fulfillment_status,
+       ${STORE_BRAND_SQL} as store_brand,
        count(*)::int as orders_count,
        coalesce(sum(o.total) filter (where o.order_status not in ('cancelled', 'failed')
          and o.payment_status not in ('refunded', 'failed')
@@ -1186,13 +1191,14 @@ export async function summarizeOrders(filters = {}, db) {
      left join companies c on c.id=o.company_id
      ${ORDER_CREATOR_JOIN}
      ${where.length ? `where ${where.join(' and ')}` : ''}
-     group by ch.code, ch.name, o.fulfillment_status`,
+     group by 1, 2, 3, 4`,
     values,
   );
   return {
     groups: result.rows.map((row) => ({
       channelCode: row.channel_code,
       channelName: row.channel_name,
+      storeBrand: row.store_brand || null,
       fulfillmentStatus: row.fulfillment_status,
       ordersCount: Number(row.orders_count || 0),
       salesTotal: Number(row.sales_total || 0),
@@ -1342,7 +1348,7 @@ export async function listCanceledOrders(filters = {}, db) {
          o.provider_updated_at,
          o.updated_at
        ) as changed_at,
-       ch.code as channel_code, ch.name as channel_name,
+       ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name,
        c.nombre_comercial, c.nombre, c.razon_social,
        b.id as boleta_id, b.numero_completo as boleta_numero, b.estado_sunat as boleta_estado,
        f.id as factura_id, f.numero_completo as factura_numero, f.estado_sunat as factura_estado,
@@ -1878,12 +1884,14 @@ export async function getOrder(orderId, db) {
   const id = positiveInt(orderId, 'orderId');
   const [orderResult, itemsResult, eventsResult, snapshotsResult] = await Promise.all([
     target.query(
-      `select o.*, ch.code as channel_code, ch.name as channel_name,
+      `select o.*, ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name,
          a.display_name as channel_account_name,
+         ${STORE_BRAND_SQL} as store_brand,
          ${ORDER_CREATOR_SELECT}
        from orders o
        join order_channel_accounts a on a.id=o.channel_account_id
        join order_channels ch on ch.id=a.channel_id
+       left join companies c on c.id=o.company_id
        ${ORDER_CREATOR_JOIN}
        where o.id=$1`,
       [id],
@@ -1891,7 +1899,7 @@ export async function getOrder(orderId, db) {
     target.query(
        `select oi.id, oi.external_item_id, oi.sku, oi.provider_sku, oi.description, oi.quantity,
           oi.unit_price, oi.discount_amount, oi.tax_amount, oi.total,
-          coalesce(oi.commission_amount, p.commission_amount) as commission_amount,
+          oi.commission_amount,
           oi.provider_status, oi.metadata, oi.raw_data,
           oi.product_id, oi.listing_id, oi.main_sku, oi.stock_state, oi.stock_applied_quantity, oi.stock_revision,
           oi.created_at, oi.updated_at,
@@ -2019,7 +2027,7 @@ export async function updateOrderPayment(orderId, input = {}, db) {
     : null;
 
   const current = await target.query(
-    `select o.*, ch.code as channel_code, ch.name as channel_name,
+    `select o.*, ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name,
        a.display_name as channel_account_name
      from orders o
      join order_channel_accounts a on a.id=o.channel_account_id
@@ -2083,7 +2091,7 @@ export async function updateOrderItemCommission(orderId, itemId, input = {}, db)
   const value = nullableNumber(input.commissionAmount, 'commissionAmount');
   if (value == null || value < 0) throw new Error('La comisión debe ser un monto mayor o igual a cero.');
   const result = await target.query(
-    `update order_items set commission_amount=$3, updated_at=now()
+    `update order_items set commission_amount=$3, commission_overridden=true, updated_at=now()
      where id=$1 and order_id=$2 returning id`,
     [lineId, id, roundMoney(value)],
   );
@@ -2153,7 +2161,7 @@ export async function updateManualOrder(orderId, input = {}, db) {
 async function updateManualOrderWithDb(orderId, input, db) {
   const id = positiveInt(orderId, 'orderId');
   const currentResult = await db.query(
-    `select o.*, ch.code as channel_code, ch.name as channel_name,
+    `select o.*, ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name,
        a.display_name as channel_account_name
      from orders o
      join order_channel_accounts a on a.id=o.channel_account_id
@@ -2307,13 +2315,19 @@ async function updateManualOrderWithDb(orderId, input, db) {
   });
 }
 
-export async function cancelManualOrder(orderId, input = {}, db) {
-  if (db) return cancelManualOrderWithDb(orderId, input, db);
+export const OWN_STORE_CHANNELS = ['manual', 'external'];
+
+export function isOwnStoreChannel(code) {
+  return OWN_STORE_CHANNELS.includes(String(code || '').trim().toLowerCase());
+}
+
+async function inOrderTransaction(db, work) {
+  if (db) return work(db);
   const { pool } = await loadCore();
   const client = await pool.connect();
   try {
     await client.query('begin');
-    const result = await cancelManualOrderWithDb(orderId, input, client);
+    const result = await work(client);
     await client.query('commit');
     return result;
   } catch (error) {
@@ -2324,11 +2338,42 @@ export async function cancelManualOrder(orderId, input = {}, db) {
   }
 }
 
-async function cancelManualOrderWithDb(orderId, input, db) {
+export async function cancelManualOrder(orderId, input = {}, db) {
+  return inOrderTransaction(db, (client) => cancelOwnStoreOrderWithDb(orderId, input, client, {
+    channels: ['manual'],
+    source: 'manual',
+    idempotencyKey: `order.manual_cancel:${positiveInt(orderId, 'orderId')}`,
+    payload: { reason: 'manual_cancel' },
+  }));
+}
+
+/**
+ * Cancela un Pedido de canal propio (tienda) y reintegra su stock. La tienda
+ * externa (canal `external`) cancela por la API; nunca después de despachar.
+ */
+export async function cancelExternalStoreOrder(orderId, input = {}, db) {
+  return inOrderTransaction(db, (client) => cancelOwnStoreOrderWithDb(orderId, input, client, {
+    channels: ['external'],
+    source: 'api',
+    rejectShipped: true,
+    idempotencyKey: `order.store_cancel:${positiveInt(orderId, 'orderId')}`,
+    payload: { reason: optionalText(input.reason, 100) || 'other', note: optionalText(input.note, 1000) },
+  }));
+}
+
+export class OrderAlreadyShippedError extends Error {
+  constructor() {
+    super('El pedido ya salió del almacén; no se puede cancelar.');
+    this.name = 'OrderAlreadyShippedError';
+    this.code = 'order_already_shipped';
+  }
+}
+
+async function cancelOwnStoreOrderWithDb(orderId, input, db, options) {
   const id = positiveInt(orderId, 'orderId');
   const existing = (await db.query(
-    `select o.*, ch.code as channel_code, ch.name as channel_name,
-       a.display_name as channel_account_name
+    `select o.*, ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name,
+       a.display_name as channel_account_name, a.settings->>'source' as channel_account_source
      from orders o
      join order_channel_accounts a on a.id=o.channel_account_id
      join order_channels ch on ch.id=a.channel_id
@@ -2336,11 +2381,16 @@ async function cancelManualOrderWithDb(orderId, input, db) {
     [id],
   )).rows[0];
   if (!existing) return null;
-  if (existing.channel_code !== 'manual') {
+  if (!options.channels.includes(existing.channel_code)) {
+    // Tienda Medusa: la cancelación y el reembolso son de la tienda; llegan con la lectura de pedidos.
+    if (existing.channel_account_source === 'medusa') throw new Error('Cancela y reembolsa en la tienda.');
     throw new Error('Solo se pueden cancelar pedidos de tienda.');
   }
   if (existing.order_status === 'cancelled' || existing.fulfillment_status === 'cancelled') {
     return normalizeOrderRow(existing);
+  }
+  if (options.rejectShipped && ['shipped', 'delivered'].includes(existing.fulfillment_status)) {
+    throw new OrderAlreadyShippedError();
   }
   if (existing.order_status === 'failed' || ['returned', 'failed'].includes(existing.fulfillment_status)) {
     throw new Error('No se puede cancelar un pedido devuelto o fallido.');
@@ -2355,7 +2405,7 @@ async function cancelManualOrderWithDb(orderId, input, db) {
   await stockPhase({
     db, persisted, existing,
     account: await accountWithChannel(db, existing.channel_account_id),
-    source: 'manual', actorUserId,
+    source: options.source, actorUserId,
   });
   const changes = changeSet(existing, persisted);
   await db.query(
@@ -2363,9 +2413,9 @@ async function cancelManualOrderWithDb(orderId, input, db) {
        order_id, event_type, source, actor_user_id, idempotency_key,
        previous_values, new_values, payload
      ) values ($1,$2,$3,$4,$5,$6,$7,$8)`,
-    [id, 'order.cancelled', 'manual', actorUserId, `order.manual_cancel:${id}`,
+    [id, 'order.cancelled', options.source, actorUserId, options.idempotencyKey,
       JSON.stringify(changes.before), JSON.stringify(changes.after),
-      JSON.stringify({ reason: 'manual_cancel' })],
+      JSON.stringify(options.payload || {})],
   );
   return normalizeOrderRow({
     ...persisted, channel_code: existing.channel_code,

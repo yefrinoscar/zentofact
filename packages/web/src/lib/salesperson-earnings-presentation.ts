@@ -68,6 +68,8 @@ export type SalespersonEarningSale = {
   commission: number;
   commissionRule: CommissionRule;
   linesWithoutCommission: number;
+  salespersonId?: string | null;
+  salespersonName?: string | null;
   paymentStatus: string;
   fulfillmentStatus: string | null;
   units: number;
@@ -82,6 +84,47 @@ export type SalespersonEarningSalesResponse = {
   totalCount: number;
   limit: number;
   offset: number;
+};
+
+export type SalesSortBy = 'soldAt' | 'total' | 'commission';
+export type SalesPaymentFilter = 'paid' | 'pending';
+export type SalesRuleFilter = 'catalog' | 'percent' | 'incomplete';
+
+/** Producto vendido por vendedores en el periodo; `key` es `p:<id>` o `s:<sku>`. */
+export type SalesProductSuggestion = {
+  key: string;
+  name: string;
+  sku: string | null;
+  ordersCount: number;
+  units: number;
+};
+
+export type SalesProductSuggestionsResponse = { products: SalesProductSuggestion[] };
+
+export type SalespersonSalesResponse = {
+  range: { from: string; to: string };
+  currency: 'PEN';
+  sales: SalespersonEarningSale[];
+  totals: { ordersCount: number; salesTotal: number; commission: number; paidCommission: number };
+  totalCount: number;
+  limit: number;
+  offset: number;
+  sortBy: SalesSortBy;
+  sortDir: EarningsSortDir;
+};
+
+export type SalespersonSalesFilter = {
+  from?: string;
+  to?: string;
+  userId?: string;
+  product?: string;
+  search?: string;
+  payment?: SalesPaymentFilter;
+  rule?: SalesRuleFilter;
+  sortBy?: SalesSortBy;
+  sortDir?: EarningsSortDir;
+  limit?: number;
+  offset?: number;
 };
 
 export const EARNINGS_PAGE_SIZE = 20;
@@ -173,44 +216,32 @@ export function saleItemsLabel(items: SalespersonEarningSaleItem[]) {
 }
 
 export type EarningsKpi = {
-  key: 'commission' | 'salesTotal' | 'share' | 'incomplete';
+  key: 'commission' | 'salesTotal' | 'share';
   label: string;
   value: string;
   hint: string;
-  tone: 'default' | 'warning';
 };
 
 export function earningsKpis(totals?: SalespersonEarningTotals | null): EarningsKpi[] {
   if (!totals) return [];
-  const incomplete = totals.incompleteOrders > 0;
   return [
     {
       key: 'commission',
       label: 'Comisiones',
       value: formatEarningMoney(totals.commission),
       hint: `${formatEarningMoney(totals.paidCommission)} de ventas pagadas.`,
-      tone: 'default',
     },
     {
       key: 'salesTotal',
       label: 'Ventas',
       value: formatEarningMoney(totals.salesTotal),
       hint: `${ordersLabel(totals.ordersCount)} · vendieron ${formatEarningCount(totals.withSales)} de ${formatEarningCount(totals.salespeople)}.`,
-      tone: 'default',
     },
     {
       key: 'share',
       label: '% de la venta',
       value: formatCommissionShare(totals.commissionShare),
       hint: 'Comisión sobre lo vendido.',
-      tone: 'default',
-    },
-    {
-      key: 'incomplete',
-      label: 'Sin comisión completa',
-      value: ordersLabel(totals.incompleteOrders),
-      hint: incomplete ? 'Suman de menos. Revisa la comisión.' : 'Todas las ventas tienen comisión.',
-      tone: incomplete ? 'warning' : 'default',
     },
   ];
 }

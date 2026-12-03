@@ -6,6 +6,7 @@ export const OPERATOR_NOTIFICATION_KINDS = [
   'product_low_stock',
   'marketplace_mutation',
   'stock_discount_failed',
+  'medusa_store_issue',
 ] as const;
 
 export type OperatorNotificationKind = (typeof OPERATOR_NOTIFICATION_KINDS)[number];

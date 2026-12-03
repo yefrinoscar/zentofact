@@ -3,13 +3,18 @@
 // Descartable: el ganador se reescribe en BandejaLogistica.tsx.
 import { useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Check, CheckCircle2, Copy, ImageIcon, Loader2, PackageCheck, Printer, RefreshCw } from 'lucide-react';
+import { Check, CheckCircle2, Copy, FileText, ImageIcon, Loader2, PackageCheck, Printer, RefreshCw } from 'lucide-react';
 import { copyText } from '../../lib/clipboard';
 import { cn } from '../../lib/cn';
+import type { ShalomLabel } from '../../lib/shalom-label';
 import { sellerShortName } from '../../lib/seller-name';
 import falabellaLogo from '../../assets/falabella.png';
+import shalomLogo from '../../assets/shalom.png';
 import ripleyLogo from '../../assets/logo-blanco.svg';
 import mercadoLibreLogo from '../../assets/mercado-libre.svg';
+import limboLogo from '../../assets/limbo.svg';
+import resetLogo from '../../assets/reset.svg';
+import { storeBrandOf } from '../../lib/store-channel';
 import {
   Dialog,
   DialogContent,
@@ -22,6 +27,7 @@ import {
   labelPrintTooltip,
   labelWasPrinted,
   isActiveLogisticsDeadline,
+  isStoreApiOrder,
   logisticsDeadlineLabel,
   logisticsElapsedLabel,
   logisticsNextStep,
@@ -41,6 +47,7 @@ import {
   type LogisticsEnabledChannels,
   type LogisticsStage,
   type LogisticsUrgency,
+  type StoreFulfillment,
 } from '../../lib/logistics-inbox';
 import type { InboxNotice } from '../../lib/inbox-notice';
 import { useOperatorSnackbar } from '../../components/OperatorSnackbar';
@@ -48,6 +55,7 @@ import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../../components/ui/tooltip';
 import { QuantityTag as QuantityTagBase } from '../../components/QuantityTag';
+import { StoreStepButton } from '../../components/StoreStepButton';
 
 export type LogisticsItem = {
   id: number;
@@ -66,16 +74,19 @@ export type LogisticsOrder = {
   companyName: string;
   channelCode: string;
   channelName: string;
+  /** Tienda web (limbo / reset) cuando el canal es external; la calcula el API. */
+  storeBrand?: string | null;
   externalOrderId: string;
   externalOrderNumber: string;
   fulfillmentStatus: string;
+  orderStatus?: string;
   stage: LogisticsStage;
   urgency: LogisticsUrgency;
   currency: string;
   total: number | null;
   customer?: { name?: string; phone?: string; documentNumber?: string };
-  shipping?: { type?: string; carrier?: string; address?: string; district?: string; city?: string; region?: string; trackingCode?: string };
-  metadata?: { delivery?: string; shippingCarrier?: string; logisticType?: string; shippingMode?: string; shippingSubstatus?: string };
+  shipping?: { type?: string; carrier?: string; recipient?: string; phone?: string; shalom?: ShalomLabel; address?: string; district?: string; city?: string; region?: string; trackingCode?: string };
+  metadata?: { delivery?: string; shippingCarrier?: string; logisticType?: string; shippingMode?: string; shippingSubstatus?: string; paymentMethod?: string; storeFulfillment?: StoreFulfillment | null; storeCancellationHoldAt?: string | null };
   promisedShippingAt?: string | null;
   orderedAt?: string | null;
   createdAt?: string | null;
@@ -132,10 +143,30 @@ export type BandejaView = {
   /** Mensajes de Mercado Libre sin leer por pedido (badge de la fila). */
   unreadMessages: Record<number, number>;
   openConversation: (order: LogisticsOrder) => void;
+  openDocuments?: (order: LogisticsOrder, trigger: HTMLButtonElement) => void;
   emptyCopy: string;
 };
 
 export const URGENCY_ORDER: LogisticsUrgency[] = ['overdue', 'today', 'tomorrow', 'later'];
+
+export function StoreDocumentButton({ order, view }: { order: LogisticsOrder; view: BandejaView }) {
+  const openDocuments = view.openDocuments;
+  if (!openDocuments || !isStoreApiOrder(order)) return null;
+  return (
+    <Button
+      type="button"
+      variant="link"
+      size="xs"
+      className="mt-1 px-0"
+      aria-label={`Comprobantes del pedido ${order.externalOrderNumber}`}
+      aria-haspopup="dialog"
+      onClick={(event) => openDocuments(order, event.currentTarget)}
+    >
+      <FileText aria-hidden="true" />
+      Comprobantes
+    </Button>
+  );
+}
 
 export function groupByUrgency(orders: LogisticsOrder[], now: Date) {
   const groups = new Map<LogisticsUrgency, LogisticsOrder[]>();
@@ -347,6 +378,18 @@ export function ActionButton({
       </Tooltip>
     );
   }
+  if (step.kind === 'store') {
+    return (
+      <div className="flex flex-wrap gap-1">
+        <StoreStepButton order={order} size={size} className={width} disabled={!view.canDispatch} />
+        {canPrintLogisticsLabel(order) && (
+          <Button size={size} variant="ghost" onClick={() => view.printOrders([order])} disabled={view.printing}>
+            <Printer />{labelWasPrinted(order) ? 'Reimprimir' : 'Imprimir'}
+          </Button>
+        )}
+      </div>
+    );
+  }
   if (step.kind === 'ready') {
     return (
       <Button
@@ -364,8 +407,15 @@ export function ActionButton({
   return null;
 }
 
-export function ChannelMark({ code, className }: { code?: string | null; className?: string }) {
+export function ChannelMark({ code, name, storeBrand, className }: { code?: string | null; name?: string | null; storeBrand?: string | null; className?: string }) {
   const value = String(code || '').trim().toLowerCase();
+  const brand = value === 'limbo' ? 'limbo' : value === 'reset' ? 'reset' : storeBrandOf({ channelCode: value, channelName: name, storeBrand });
+  if (brand === 'limbo') {
+    return <img src={limboLogo} alt="limbo.pe" title="limbo.pe" className={cn('size-5 shrink-0 rounded-sm border border-zinc-200 bg-white object-contain', className)} />;
+  }
+  if (brand === 'reset') {
+    return <img src={resetLogo} alt="reset.pe" title="reset.pe" className={cn('size-5 shrink-0 rounded-sm object-contain', className)} />;
+  }
   if (value === 'falabella') {
     return <img src={falabellaLogo} alt="Falabella" title="Falabella" className={cn('size-5 shrink-0 rounded-sm object-contain', className)} />;
   }
@@ -380,8 +430,21 @@ export function ChannelMark({ code, className }: { code?: string | null; classNa
     return <img src={mercadoLibreLogo} alt="Mercado Libre" title="Mercado Libre" className={cn('size-5 shrink-0 rounded-sm object-contain', className)} />;
   }
   return (
-    <span className={cn('grid size-5 shrink-0 place-items-center rounded-sm bg-teal-100 text-[9px] font-bold text-teal-800', className)} title="Propios" aria-label="Propios">
-      P
+    <span className={cn('grid size-5 shrink-0 place-items-center rounded-sm bg-teal-100 text-[9px] font-bold text-teal-800', className)} title={name || 'Tienda'} aria-label={name || 'Tienda'}>
+      T
+    </span>
+  );
+}
+
+/** Tag de los pedidos de la tienda que se despachan por agencia Shalom. */
+export function ShalomTag({ className }: { className?: string }) {
+  return (
+    <span
+      className={cn('inline-flex h-5 shrink-0 items-center gap-1 rounded-md border border-red-200 bg-red-50 pl-0.5 pr-1.5 text-[11px] font-medium text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300', className)}
+      title="Envío por agencia Shalom"
+    >
+      <img src={shalomLogo} alt="" className="size-4 rounded-[3px]" />
+      Shalom
     </span>
   );
 }
@@ -527,7 +590,7 @@ function StageFilterSegments({
 }) {
   return (
     <div className="flex flex-wrap items-center gap-3">
-      <div role="tablist" aria-label="Flujo de pedidos" className="grid min-w-[20rem] flex-1 grid-cols-2 gap-1 rounded-xl bg-muted p-1">
+      <div role="tablist" aria-label="Flujo de pedidos" className="grid w-full flex-1 grid-cols-3 gap-1 rounded-xl bg-muted p-1">
         <StageTabButton
           stage="pending"
           active={view.stage === 'pending'}
@@ -544,6 +607,15 @@ function StageFilterSegments({
           label={model.readyLabel}
           count={view.counts.ready}
           helper={model.readyHelper}
+          tone="ready"
+          stacked
+          onSelect={view.setStage}
+        />
+        <StageTabButton
+          stage="shipped"
+          active={view.stage === 'shipped'}
+          label="Enviados"
+          count={view.counts.shipped}
           tone="ready"
           stacked
           onSelect={view.setStage}
@@ -588,6 +660,15 @@ function StageFilterLine({
             look="line"
             onSelect={view.setStage}
           />
+          <StageTabButton
+            stage="shipped"
+            active={view.stage === 'shipped'}
+            label="Enviados"
+            count={view.counts.shipped}
+            tone="ready"
+            look="line"
+            onSelect={view.setStage}
+          />
         </div>
         <div className="flex items-center gap-2">
           <UpdatedClock view={view} clock={model.clock} />
@@ -611,7 +692,7 @@ function StageFilterQueue({
 }) {
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-      <div role="tablist" aria-label="Flujo de pedidos" className="flex items-center gap-1 rounded-xl bg-muted p-1">
+      <div role="tablist" aria-label="Flujo de pedidos" className="flex flex-wrap items-center gap-1 rounded-xl bg-muted p-1">
         <StageTabButton
           stage="pending"
           active={view.stage === 'pending'}
@@ -625,6 +706,14 @@ function StageFilterQueue({
           active={view.stage === 'ready'}
           label={model.readyLabel}
           count={view.counts.ready}
+          tone="ready"
+          onSelect={view.setStage}
+        />
+        <StageTabButton
+          stage="shipped"
+          active={view.stage === 'shipped'}
+          label="Enviados"
+          count={view.counts.shipped}
           tone="ready"
           onSelect={view.setStage}
         />
@@ -724,12 +813,13 @@ export function BoardCard({
   return (
     <li className="rounded-lg border border-white/80 bg-white p-2.5 shadow-sm">
       <div className="flex items-center gap-1.5">
-        <ChannelMark code={order.channelCode} />
+        <ChannelMark code={order.channelCode} name={order.channelName} storeBrand={order.storeBrand} />
         <CopyableOrderNumber value={order.externalOrderNumber} />
       </div>
       <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
         {sellerShortName(order.companyName)}
       </p>
+      <StoreDocumentButton order={order} view={view} />
       <ul className="mt-2 space-y-1.5">
         {order.items.slice(0, 2).map((item) => (
           <li key={item.id} className="flex items-center gap-2">
@@ -740,7 +830,9 @@ export function BoardCard({
         ))}
       </ul>
       <div className="mt-2 flex items-center justify-between gap-2">
-        <span className={cn('text-[11px] font-medium', meta.textClass)}>{logisticsDeadlineLabel(order, view.now)}</span>
+        <span className={cn('text-[11px] font-medium', meta.textClass)}>
+          {view.stage === 'shipped' ? (order.fulfillmentStatus === 'delivered' ? 'Entregado' : 'Enviado') : logisticsDeadlineLabel(order, view.now)}
+        </span>
         {showRowAction && <ActionButton order={order} view={view} />}
       </div>
       <ProductImageLightbox preview={preview} onClose={() => setPreview(null)} />
@@ -781,7 +873,7 @@ export function BoardOrder({ order }: { order: LogisticsOrder }) {
   const [preview, setPreview] = useState<ProductPreview | null>(null);
   return (
     <li className="flex items-center gap-2 py-1.5">
-      <ChannelMark code={order.channelCode} />
+      <ChannelMark code={order.channelCode} name={order.channelName} storeBrand={order.storeBrand} />
       <CopyableOrderNumber value={order.externalOrderNumber} />
       {item && <ProductThumb item={item} className="size-10 rounded" onOpen={setPreview} />}
       <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">

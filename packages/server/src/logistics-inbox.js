@@ -1,7 +1,7 @@
 import { PDFDocument } from 'pdf-lib';
 import { RipleyApiClient } from '@zentofact/ripley-api';
 import { composeA4ShippingLabelSheet } from './shipping-label-sheet.js';
-import { buildManualLabelSheet } from './manual-shipping-label.js';
+import { buildManualLabelSheet, shalomLabelData } from './manual-shipping-label.js';
 import { createLogId } from './error-log.js';
 import { MARKETPLACE_RAW_IMAGE_SQL, marketplaceItemImageUrl } from './catalog/item-image.js';
 import { enqueueStockJob } from './catalog/stock-jobs.js';
@@ -11,9 +11,33 @@ import { enqueueRipleyStockJob, remapPersistedRipleyReadyOrders } from './order-
 import { isRipleySyncEnabled } from './system-config.js';
 import { providerFetch } from './provider-request.js';
 import { ripleyApiUrl } from './ripley-api-url.js';
+import { STORE_BRAND_SQL, isStoreBrandCode } from './store-brand.js';
 
 const STAGES = new Set(['pending', 'ready', 'shipped']);
 const CHANNELS = new Set(['falabella', 'ripley', 'mercado_libre', 'manual']);
+// Filtros de tienda web (limbo.pe, reset.pe): canal external separado por marca.
+const FILTER_CHANNELS = new Set([...CHANNELS, 'limbo', 'reset']);
+// «Tienda» en el filtro: ventas manuales y pedidos web que no son de una marca conocida.
+const TIENDA_FILTER_SQL = `(ch.code = 'manual' or (ch.code = 'external' and ${STORE_BRAND_SQL} is null))`;
+// Canales propios de la tienda: venta manual y pedidos de la tienda web (API).
+// En la bandeja se muestran juntos como "Tienda".
+export const OWN_STORE_CHANNELS = ['manual', 'external'];
+const OWN_STORE_SQL = `ch.code in ('manual', 'external')`;
+const WEB_DELIVERY_LABEL_SQL = `(
+  ch.code = 'external'
+  and coalesce(o.shipping->>'type', o.metadata->>'delivery') = 'envio'
+  and o.order_status <> 'cancelled'
+  and o.fulfillment_status in ('pending', 'preparing', 'ready_to_ship')
+  and nullif(o.metadata->>'storeCancellationHoldAt', '') is null
+)`;
+const SHIPPED_WINDOW_SQL = `(
+  (ch.code = 'external' and a.settings->>'integration' = 'true' and o.fulfillment_status = 'shipped')
+  or coalesce(o.updated_at, o.ordered_at, o.created_at) >= now() - interval '7 days'
+)`;
+
+export function isOwnStoreChannel(code) {
+  return OWN_STORE_CHANNELS.includes(String(code || '').trim().toLowerCase());
+}
 const URGENCIES = new Set(['overdue', 'today', 'tomorrow', 'later']);
 const LIMA = 'America/Lima';
 const OPEN_STATUSES = new Set(['pending', 'preparing', 'ready_to_ship', 'shipped', 'delivered']);
@@ -51,7 +75,7 @@ export function parseLogisticsInboxFilters(input = {}) {
   if (!STAGES.has(stage)) throw new Error('Etapa de pedido inválida.');
 
   const channelCode = String(input.channelCode || '').trim().toLowerCase();
-  if (channelCode && !CHANNELS.has(channelCode)) throw new Error('Canal inválido.');
+  if (channelCode && !FILTER_CHANNELS.has(channelCode)) throw new Error('Canal inválido.');
 
   const urgency = String(input.urgency || '').trim().toLowerCase();
   if (urgency && !URGENCIES.has(urgency)) throw new Error('Prioridad inválida.');
@@ -68,9 +92,13 @@ export function parseLogisticsInboxFilters(input = {}) {
   };
 }
 
+// Clave del filtro de plazo para pedidos propios sin fecha prometida.
+export const UNDATED_DEADLINE_KEY = 'sin-plazo';
+
 function parseDeadlineDate(value) {
   const text = String(value || '').trim();
   if (!text) return null;
+  if (text === UNDATED_DEADLINE_KEY) return text;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) throw new Error('Fecha inválida.');
   const [year, month, day] = text.split('-').map(Number);
   const parsed = new Date(Date.UTC(year, month - 1, day));
@@ -170,6 +198,7 @@ function normalizeInboxOrder(row) {
     channelCode: row.channel_code,
     channelName: row.channel_name,
     channelAccountName: row.channel_account_name,
+    storeBrand: row.store_brand || null,
     externalOrderId: row.external_order_id,
     externalOrderNumber: row.external_order_number,
     orderStatus: row.order_status,
@@ -206,7 +235,7 @@ const URGENCY_SQL = {
 };
 
 const DATED_UPCOMING_SQL = `o.promised_shipping_at is not null and ${LIMA_DEADLINE_DATE} >= ${LIMA_TODAY_DATE}`;
-const MANUAL_UNDATED_SQL = `ch.code = 'manual' and o.promised_shipping_at is null`;
+const MANUAL_UNDATED_SQL = `${OWN_STORE_SQL} and o.promised_shipping_at is null`;
 const WORKING_QUEUE_SQL = `((${DATED_UPCOMING_SQL}) or (${MANUAL_UNDATED_SQL}))`;
 const LATER_OR_UNDATED_SQL = `((${URGENCY_SQL.later}) or (${MANUAL_UNDATED_SQL}))`;
 const CLOSED_CHANNEL_STATUS_SQL = `'(^|\\|)(shipped|delivered|canceled|cancelled|returned|failed)(\\||$)'`;
@@ -258,7 +287,12 @@ function whereClause(filters, values, { forStage, ignoreDeadline } = {}) {
     values.push(filters.companyId);
     where.push(`o.company_id=$${values.length}`);
   }
-  if (filters.channelCode) {
+  if (filters.channelCode === 'manual') {
+    where.push(TIENDA_FILTER_SQL);
+  } else if (isStoreBrandCode(filters.channelCode)) {
+    values.push(filters.channelCode);
+    where.push(`${STORE_BRAND_SQL}=$${values.length}`);
+  } else if (filters.channelCode) {
     values.push(filters.channelCode);
     where.push(`ch.code=$${values.length}`);
   }
@@ -287,13 +321,15 @@ function whereClause(filters, values, { forStage, ignoreDeadline } = {}) {
     values.push(fulfillmentFilter(forStage));
     where.push(`o.fulfillment_status = any($${values.length}::text[])`);
     if (forStage === 'shipped') {
-      where.push(`coalesce(o.updated_at, o.ordered_at, o.created_at) >= now() - interval '7 days'`);
+      where.push(SHIPPED_WINDOW_SQL);
     } else {
       where.push(`not (${MARKETPLACE_ALREADY_SENT_SQL})`);
       if (ignoreDeadline) {
         where.push(WORKING_QUEUE_SQL);
       } else if (filters.urgency === 'overdue') {
         where.push(`(${URGENCY_SQL.overdue})`);
+      } else if (filters.deadline === UNDATED_DEADLINE_KEY) {
+        where.push(`(${MANUAL_UNDATED_SQL})`);
       } else if (filters.deadline) {
         values.push(filters.deadline);
         where.push(`(o.promised_shipping_at at time zone '${LIMA}')::date = $${values.length}::date`);
@@ -362,6 +398,7 @@ const LABEL_PRINT_COUNT_SQL = `coalesce(
 )`;
 const PRINTABLE_READY_SQL = `(
   ch.code = 'manual'
+  or ${WEB_DELIVERY_LABEL_SQL}
   or (ch.code = 'falabella' and o.company_id is not null)
   or (
     ch.code = 'mercado_libre'
@@ -398,7 +435,7 @@ export async function listLogisticsInbox(filtersInput = {}, db, options = {}) {
        )::int as ready_unprinted_count,
        count(*) filter (
          where o.fulfillment_status in ('shipped', 'delivered')
-           and coalesce(o.updated_at, o.ordered_at, o.created_at) >= now() - interval '7 days'
+           and ${SHIPPED_WINDOW_SQL}
        )::int as shipped_count,
        count(*) filter (where ${OPEN_UNSENT_SQL} and ${URGENCY_SQL.overdue})::int as overdue_count,
        count(*) filter (where ${OPEN_UNSENT_SQL} and ${URGENCY_SQL.today})::int as today_count,
@@ -420,8 +457,9 @@ export async function listLogisticsInbox(filtersInput = {}, db, options = {}) {
        o.order_status, o.fulfillment_status, o.provider_status, o.currency, o.total,
        o.customer, o.shipping, o.metadata, o.ordered_at, o.promised_shipping_at,
        o.created_at, o.updated_at,
-       ch.code as channel_code, ch.name as channel_name,
+       ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name,
        a.display_name as channel_account_name,
+       ${STORE_BRAND_SQL} as store_brand,
        coalesce(nullif(c.nombre_comercial, ''), nullif(c.nombre, ''), c.razon_social, 'Tienda') as company_name,
        nullif(trim(c.direccion), '') as warehouse_address,
        (nullif(trim(c.ripley_svc_username), '') is not null
@@ -476,6 +514,8 @@ export async function listLogisticsInbox(filtersInput = {}, db, options = {}) {
       falabella: true,
       ripley: ripleyEnabled,
       mercado_libre: true,
+      limbo: true,
+      reset: true,
       manual: true,
     },
     counts: {
@@ -490,7 +530,7 @@ export async function listLogisticsInbox(filtersInput = {}, db, options = {}) {
         later: Number(counts.later_count || 0),
       },
       dates: (dateResult.rows || []).map((row) => ({
-        date: String(row.date),
+        date: row.date == null ? UNDATED_DEADLINE_KEY : String(row.date),
         count: Number(row.count || 0),
       })),
     },
@@ -539,14 +579,56 @@ export function parsePrintSelection(input = {}) {
   return { orderIds: ids };
 }
 
+function webDeliveryLabelError(order) {
+  if (order.shipping?.type !== 'envio' && !(order.shipping?.type == null && order.metadata?.delivery === 'envio')) {
+    return 'Los pedidos de recojo no necesitan etiqueta de envío.';
+  }
+  if (order.orderStatus === 'cancelled' || order.metadata?.storeCancellationHoldAt
+    || !['pending', 'preparing', 'ready_to_ship'].includes(order.fulfillmentStatus)) {
+    return 'Este pedido ya no está disponible para preparar su etiqueta.';
+  }
+  return null;
+}
+
+function parseStoreLabel(value) {
+  if (value?.kind === 'dispatch') return { kind: 'dispatch' };
+  if (value?.kind !== 'shalom' || !value.details) throw new Error('Selecciona el formato de la etiqueta.');
+  const clean = (field) => typeof value.details[field] === 'string' ? value.details[field].trim() : '';
+  const details = { name: clean('name'), dni: clean('dni'), phone: clean('phone'), sede: clean('sede') };
+  if (!details.name || !/^\d{8}$/.test(details.dni) || !details.phone || !details.sede) {
+    throw new Error('Completa nombre, DNI de 8 dígitos, celular y sede para la etiqueta Shalom.');
+  }
+  if (details.name.length > 200 || details.phone.length > 50 || details.sede.length > 180) {
+    throw new Error('Revisa la longitud del nombre, celular y sede de Shalom.');
+  }
+  return { kind: 'shalom', details };
+}
+
+async function saveStoreLabel(db, orderId, selection) {
+  const result = await db.query(
+    `update orders o
+     set shipping = case when $2::jsonb is not null then o.shipping || $2::jsonb
+       when o.shipping->>'carrier' = 'shaloom' then o.shipping - 'carrier' - 'shalom'
+       else o.shipping - 'shalom' end,
+       updated_at=now()
+     from order_channel_accounts a join order_channels ch on ch.id=a.channel_id
+     where o.id=$1 and a.id=o.channel_account_id and ${WEB_DELIVERY_LABEL_SQL}
+     returning o.shipping`,
+    [orderId, selection.kind === 'shalom' ? JSON.stringify({ carrier: 'shaloom', shalom: selection.details }) : null],
+  );
+  if (!result.rows.length) throw new Error('El pedido ya no está disponible para preparar su etiqueta.');
+  return result.rows[0].shipping;
+}
+
 async function loadPrintOrders(orderIds, db) {
   const result = await db.query(
     `select o.id, o.company_id, o.channel_account_id, o.external_order_id, o.external_order_number,
        o.order_status, o.fulfillment_status, o.provider_status, o.currency, o.total,
        o.customer, o.shipping, o.metadata, o.ordered_at, o.promised_shipping_at,
        o.created_at, o.updated_at,
-       ch.code as channel_code, ch.name as channel_name,
+       ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name,
        a.display_name as channel_account_name,
+       ${STORE_BRAND_SQL} as store_brand,
        coalesce(nullif(c.nombre_comercial, ''), nullif(c.nombre, ''), c.razon_social, 'Tienda') as company_name,
        nullif(trim(c.direccion), '') as warehouse_address,
        (nullif(trim(c.ripley_svc_username), '') is not null
@@ -752,6 +834,18 @@ export async function printLogisticsPack(input = {}, dependencies = {}) {
   const core = dependencies.db ? null : await loadCore();
   const db = dependencies.db || core.pool;
   const orders = await loadPrintOrders(selection.orderIds, db);
+  if (input.storeLabel != null) {
+    const order = orders[0];
+    if (orders.length !== 1 || order.channelCode !== 'external') {
+      throw new Error('Selecciona un solo pedido de la tienda web para configurar su etiqueta.');
+    }
+    const reason = webDeliveryLabelError(order);
+    if (reason) throw new Error(reason);
+    const selection = parseStoreLabel(input.storeLabel);
+    if (selection.kind === 'shalom' || order.shipping?.carrier === 'shaloom') {
+      order.shipping = await saveStoreLabel(db, order.id, selection);
+    }
+  }
   if (orders.some((order) => order.channelCode === 'ripley')) {
     throw new Error('La impresión de pedidos Ripley está deshabilitada.');
   }
@@ -858,14 +952,26 @@ export async function printLogisticsPack(input = {}, dependencies = {}) {
     }
   }
 
-  const manual = orders.filter((order) => order.channelCode === 'manual');
-  if (manual.length) {
-    for (const order of manual) await reportProgress(order);
-    pdfParts.push(await buildManualLabelSheet(manual));
-    labelCount += manual.length;
+  const ownOrders = [];
+  for (const order of orders.filter((entry) => isOwnStoreChannel(entry.channelCode))) {
+    await reportProgress(order);
+    const reason = order.channelCode === 'external' ? webDeliveryLabelError(order) : null;
+    if (reason) {
+      skipped.push({ id: order.id, reason });
+      continue;
+    }
+    if (order.channelCode === 'external' && order.shipping?.carrier === 'shaloom' && !shalomLabelData(order)) {
+      skipped.push({ id: order.id, reason: 'Completa los datos de la sede Shalom antes de imprimir.' });
+      continue;
+    }
+    ownOrders.push(order);
+  }
+  if (ownOrders.length) {
+    pdfParts.push(await buildManualLabelSheet(ownOrders));
+    labelCount += ownOrders.length;
   }
 
-  const unknown = orders.filter((order) => !CHANNELS.has(order.channelCode));
+  const unknown = orders.filter((order) => !CHANNELS.has(order.channelCode) && !isOwnStoreChannel(order.channelCode));
   for (const order of unknown) {
     await reportProgress(order);
     skipped.push({ id: order.id, reason: `Canal ${order.channelCode} aún no imprime etiqueta.` });
@@ -882,7 +988,7 @@ export async function printLogisticsPack(input = {}, dependencies = {}) {
 
   const printable = orders.filter((order) => {
     const skip = skipped.find((entry) => entry.id === order.id);
-    if (!skip) return CHANNELS.has(order.channelCode);
+    if (!skip) return CHANNELS.has(order.channelCode) || isOwnStoreChannel(order.channelCode);
     return skip.printed === true;
   });
   if (!pdfParts.length) {
@@ -1074,27 +1180,40 @@ export async function markLogisticsOrderDelivered(input = {}, dependencies = {})
   if (status !== 'pending' && status !== 'preparing' && status !== 'ready_to_ship') {
     throw new Error('Este pedido ya no se puede marcar como entregado.');
   }
-  const persisted = await db.query(
-    `update orders
-     set fulfillment_status = 'delivered',
-         order_status = 'completed',
-         updated_at = now()
-     where id = $1
-       and fulfillment_status in ('pending', 'preparing', 'ready_to_ship')
-     returning id, company_id, external_order_id, external_order_number, fulfillment_status, ordered_at`,
-    [orderId],
-  );
-  const order = persisted.rows[0];
-  if (!order) throw new Error('El pedido ya no está disponible.');
-  if (shouldListenStockOrder({ status: 'delivered', orderedAt: order.ordered_at })) {
-    const enqueue = dependencies.enqueue || enqueueStockJob;
-    await enqueue({
-      orderId: Number(order.id),
-      companyId: order.company_id == null ? null : Number(order.company_id),
-      externalOrderId: order.external_order_id,
-      orderNumber: order.external_order_number,
-      source: 'user',
-    }, db);
+  // El cambio de estado y su job de stock se confirman juntos.
+  const ownsClient = typeof db.connect === 'function' && typeof db.totalCount === 'number';
+  const client = ownsClient ? await db.connect() : db;
+  let order;
+  try {
+    if (ownsClient) await client.query('begin');
+    const persisted = await client.query(
+      `update orders
+       set fulfillment_status = 'delivered',
+           order_status = 'completed',
+           updated_at = now()
+       where id = $1
+         and fulfillment_status in ('pending', 'preparing', 'ready_to_ship')
+       returning id, company_id, external_order_id, external_order_number, fulfillment_status, ordered_at`,
+      [orderId],
+    );
+    order = persisted.rows[0];
+    if (!order) throw new Error('El pedido ya no está disponible.');
+    if (shouldListenStockOrder({ status: 'delivered', orderedAt: order.ordered_at })) {
+      const enqueue = dependencies.enqueue || enqueueStockJob;
+      await enqueue({
+        orderId: Number(order.id),
+        companyId: order.company_id == null ? null : Number(order.company_id),
+        externalOrderId: order.external_order_id,
+        orderNumber: order.external_order_number,
+        source: 'user',
+      }, client);
+    }
+    if (ownsClient) await client.query('commit');
+  } catch (error) {
+    if (ownsClient) await client.query('rollback').catch(() => {});
+    throw error;
+  } finally {
+    if (ownsClient) client.release();
   }
   return { ok: true, alreadyDelivered: false, orderId: Number(order.id) };
 }

@@ -53,11 +53,26 @@ import {
   bandejaDeadlineFilter,
   formatBandejaDeadlineDate,
   laterBandejaDeadlineDates,
+  laterBandejaGroup,
+  bandejaDeadlineDateCount,
+  BANDEJA_UNDATED_KEY,
   LOGISTICS_STAGES,
   LOGISTICS_URGENCIES,
   productImageCandidates,
   productImageSrc,
   visibleLogisticsChannels,
+  canConfirmStoreOrder,
+  canMarkStoreDelivered,
+  canMarkStoreReady,
+  canMarkStoreShipped,
+  isOwnStoreChannel,
+  logisticsChannelDotClass,
+  nextStoreStep,
+  STORE_SHIPPING_CARRIERS,
+  storeDeliverLabel,
+  storeReadyLabel,
+  storeShipInputError,
+  storeStepSuccessCopy,
 } from './logistics-inbox.ts';
 
 test('la bandeja inicia mostrando todos los plazos', () => {
@@ -66,9 +81,9 @@ test('la bandeja inicia mostrando todos los plazos', () => {
 
 test('nombres cortos y colores por canal', () => {
   assert.equal(logisticsChannelLabel('falabella'), 'Falabella');
-  assert.equal(logisticsChannelLabel('manual'), 'Propios');
+  assert.equal(logisticsChannelLabel('manual'), 'Tienda');
   assert.equal(logisticsChannelLabel('mercado_libre'), 'Mercado Libre');
-  assert.deepEqual(visibleLogisticsChannels({ ripley: false }).map((item) => item.value), ['all', 'falabella', 'mercado_libre', 'manual']);
+  assert.deepEqual(visibleLogisticsChannels({ ripley: false }).map((item) => item.value), ['all', 'falabella', 'mercado_libre', 'limbo', 'reset', 'manual']);
   assert.equal(visibleLogisticsChannels().some((item) => item.value === 'ripley'), true);
   assert.match(logisticsChannelClass('ripley'), /violet/);
   assert.match(logisticsChannelClass('manual'), /teal/);
@@ -142,7 +157,7 @@ test('la urgencia y el plazo se leen como en la bandeja Falabella', () => {
   assert.match(logisticsDeadlineLabel({ promisedShippingAt: '2026-09-02T14:00:00.000Z' }, now), /^Hoy · /);
   assert.match(logisticsDeadlineLabel({ promisedShippingAt: '2026-09-02T22:00:00.000Z' }, now), /^Hoy · /);
   assert.match(logisticsDeadlineLabel({ promisedShippingAt: '2026-09-03T17:00:00.000Z' }, now), /^Mañana · /);
-  assert.equal(logisticsDeadlineLabel({ promisedShippingAt: null }, now), 'Sin plazo informado');
+  assert.equal(logisticsDeadlineLabel({ promisedShippingAt: null }, now), 'Sin plazo');
   assert.equal(isActiveLogisticsDeadline({ promisedShippingAt: null }, now), false);
   assert.equal(isActiveLogisticsDeadline({ promisedShippingAt: '2026-09-01T22:00:00.000Z' }, now), true);
   assert.equal(isActiveLogisticsDeadline({ promisedShippingAt: '2026-09-02T14:00:00.000Z' }, now), true);
@@ -306,6 +321,48 @@ test('copy operativa de bandeja', () => {
     logisticsReadySuccessCopy({ channelCode: 'falabella', externalOrderNumber: 'PV-10001' }),
     /imprimir la etiqueta/,
   );
+});
+
+test('los pedidos sin fecha prometida nunca muestran «null»: van a «Sin plazo» al final', () => {
+  const now = new Date('2026-09-02T15:00:00.000Z');
+  // El API antiguo mandaba String(null) como fecha del grupo sin plazo.
+  const dates = [
+    { date: 'null', count: 2 },
+    { date: '2026-09-08', count: 1 },
+    { date: null, count: 1 },
+    { date: BANDEJA_UNDATED_KEY, count: 0 },
+    { date: '2026-09-05', count: 3 },
+  ];
+  const later = laterBandejaDeadlineDates(dates, now);
+  assert.deepEqual(later, [
+    { date: '2026-09-05', count: 3 },
+    { date: '2026-09-08', count: 1 },
+    { date: BANDEJA_UNDATED_KEY, count: 3 },
+  ]);
+  assert.deepEqual(later.map((item) => formatBandejaDeadlineDate(item.date, now)), ['5 de setiembre', '8 de setiembre', 'Sin plazo']);
+  assert.equal(formatBandejaDeadlineDate('null', now), 'Sin plazo');
+  assert.equal(formatBandejaDeadlineDate(null, now), 'Sin plazo');
+  assert.equal(bandejaDeadlineDateCount(dates, BANDEJA_UNDATED_KEY), 3);
+  assert.deepEqual(laterBandejaDeadlineDates([{ date: null, count: 0 }], now), []);
+  assert.deepEqual(laterBandejaGroup({ promisedShippingAt: null }, now), { key: BANDEJA_UNDATED_KEY, label: 'Sin plazo' });
+  assert.deepEqual(laterBandejaGroup({ promisedShippingAt: '2026-09-05T17:00:00.000Z' }, now), { key: '2026-09-05', label: '5 de setiembre' });
+});
+
+test('un pedido de tienda con fecha derivada cae en los chips normales de fecha', () => {
+  const now = new Date('2026-09-02T15:00:00.000Z');
+  // Fecha prometida que el API deriva: siguiente día hábil, mediodía de Lima.
+  assert.equal(logisticsUrgency({ channelCode: 'external', promisedShippingAt: '2026-09-03T17:00:00.000Z' }, now), 'tomorrow');
+  assert.deepEqual(laterBandejaGroup({ channelCode: 'external', promisedShippingAt: '2026-09-07T17:00:00.000Z' }, now), { key: '2026-09-07', label: '7 de setiembre' });
+});
+
+test('marcar listo descuenta del chip «Sin plazo» al pedido sin fecha', () => {
+  const inbox = {
+    orders: [{ id: 20, promisedShippingAt: null }, { id: 21, promisedShippingAt: null }],
+    counts: { pending: 2, ready: 0, readyUnprinted: 0, shipped: 0, dates: [{ date: BANDEJA_UNDATED_KEY, count: 2 }] },
+    totalCount: 2,
+  };
+  assert.deepEqual(applyLogisticsReadyToInbox(inbox, [20]).counts.dates, [{ date: BANDEJA_UNDATED_KEY, count: 1 }]);
+  assert.deepEqual(applyLogisticsReadyToInbox(inbox, [20, 21]).counts.dates, []);
 });
 
 test('marcar listo saca el pedido de pendientes y lo cuenta en listos', () => {
@@ -524,4 +581,87 @@ test('resume la dirección de entrega para la fila de la bandeja', () => {
   );
   assert.equal(logisticsAddressSummary({}), '');
   assert.equal(logisticsAddressSummary(null), '');
+});
+
+test('permite imprimir envíos web sin ofrecer etiquetas para recojo o cancelación', () => {
+  const delivery = { channelCode: 'external', fulfillmentStatus: 'ready_to_ship', shipping: { type: 'envio' } };
+  assert.equal(canPrintLogisticsLabel(delivery), true);
+  assert.equal(canPrintLogisticsLabel({ ...delivery, shipping: { type: 'recojo' } }), false);
+  assert.equal(canPrintLogisticsLabel({ ...delivery, metadata: { storeCancellationHoldAt: '2026-11-28T00:00:00Z' } }), false);
+  assert.equal(canPrintLogisticsLabel({ ...delivery, orderStatus: 'cancelled' }), false);
+});
+
+test('marca como Shalom solo los envíos de la tienda por Shaloom', async () => {
+  const { isShalomShipment } = await import('./logistics-inbox.ts');
+  assert.equal(isShalomShipment({ channelCode: 'manual', shipping: { type: 'envio', carrier: 'shaloom' } }), true);
+  assert.equal(isShalomShipment({ channelCode: 'manual', metadata: { delivery: 'envio', shippingCarrier: 'shaloom' } }), true);
+  assert.equal(isShalomShipment({ channelCode: 'manual', shipping: { type: 'envio', carrier: 'marvisuar' } }), false);
+  assert.equal(isShalomShipment({ channelCode: 'manual', shipping: { type: 'recojo', carrier: 'shaloom' } }), false);
+});
+
+test('la tienda propia agrupa venta manual y pedidos web', () => {
+  assert.equal(isOwnStoreChannel('manual'), true);
+  assert.equal(isOwnStoreChannel('external'), true);
+  assert.equal(isOwnStoreChannel('falabella'), false);
+  assert.equal(logisticsChannelLabel('external'), 'Tienda');
+  assert.equal(logisticsChannelClass('external'), logisticsChannelClass('manual'));
+  assert.equal(logisticsChannelDotClass('external'), logisticsChannelDotClass('manual'));
+});
+
+test('los pedidos web imprimen guía pero no heredan el entregado manual', () => {
+  const order = { channelCode: 'external', fulfillmentStatus: 'pending', shipping: { type: 'envio' } };
+  assert.equal(canPrintLogisticsLabel(order), true);
+  assert.equal(canMarkLogisticsDelivered(order), false);
+  assert.equal(canPrintLogisticsLabel({ ...order, fulfillmentStatus: 'shipped' }), false);
+});
+
+test('pasos de despacho de un pedido web con envío', () => {
+  const base = { channelCode: 'external', shipping: { type: 'envio' } };
+  assert.deepEqual(nextStoreStep({ ...base, fulfillmentStatus: 'pending' }), { step: 'confirm', label: 'Confirmar' });
+  assert.deepEqual(nextStoreStep({ ...base, fulfillmentStatus: 'preparing' }), { step: 'ready', label: 'Listo' });
+  assert.deepEqual(nextStoreStep({ ...base, fulfillmentStatus: 'ready_to_ship' }), { step: 'ship', label: 'Enviado' });
+  assert.deepEqual(nextStoreStep({ ...base, fulfillmentStatus: 'shipped' }), { step: 'deliver', label: 'Entregado' });
+  assert.equal(nextStoreStep({ ...base, fulfillmentStatus: 'delivered' }), null);
+  assert.equal(nextStoreStep({ ...base, fulfillmentStatus: 'cancelled' }), null);
+  assert.equal(canConfirmStoreOrder({ ...base, fulfillmentStatus: 'pending' }), true);
+  assert.equal(canMarkStoreReady({ ...base, fulfillmentStatus: 'preparing' }), true);
+  assert.equal(canMarkStoreShipped({ ...base, fulfillmentStatus: 'ready_to_ship' }), true);
+  assert.equal(canMarkStoreDelivered({ ...base, fulfillmentStatus: 'ready_to_ship' }), false);
+});
+
+test('el recojo salta Enviado y usa Listo para recoger / Recogido', () => {
+  const base = { channelCode: 'external', shipping: { type: 'recojo' } };
+  assert.equal(storeReadyLabel(base), 'Listo para recoger');
+  assert.equal(storeDeliverLabel(base), 'Recogido');
+  assert.equal(canMarkStoreShipped({ ...base, fulfillmentStatus: 'ready_to_ship' }), false);
+  assert.deepEqual(nextStoreStep({ ...base, fulfillmentStatus: 'ready_to_ship' }), { step: 'deliver', label: 'Recogido' });
+  assert.equal(storeStepSuccessCopy('ready', { ...base, externalOrderNumber: 'L-1' }), 'L-1 está listo para recoger.');
+  assert.deepEqual(logisticsFlowSteps({ ...base, fulfillmentStatus: 'ready_to_ship' }).map((step) => step.label), ['Confirmar', 'Preparar', 'Recoger']);
+});
+
+test('los pasos de tienda no aplican a otros canales', () => {
+  for (const channelCode of ['manual', 'falabella', 'ripley', 'mercado_libre']) {
+    assert.equal(nextStoreStep({ channelCode, fulfillmentStatus: 'pending' }), null);
+  }
+});
+
+test('la siguiente acción de bandeja de un pedido web es su paso de tienda', () => {
+  const order = { channelCode: 'external', fulfillmentStatus: 'shipped', shipping: { type: 'envio' } };
+  assert.deepEqual(logisticsNextStep(order), { kind: 'store', step: 'deliver', label: 'Entregado' });
+  assert.deepEqual(logisticsNextStep({ ...order, fulfillmentStatus: 'delivered' }), { kind: 'view', label: 'Ver detalle' });
+  assert.deepEqual(logisticsNextStep({ ...order, fulfillmentStatus: 'pending' }), { kind: 'store', step: 'confirm', label: 'Confirmar' });
+  assert.deepEqual(
+    logisticsFlowSteps({ ...order, fulfillmentStatus: 'ready_to_ship' }).map((step) => [step.label, step.state]),
+    [['Confirmar', 'done'], ['Preparar', 'done'], ['Enviar', 'current'], ['Entregar', 'todo']],
+  );
+  assert.match(logisticsFlowCopy({ ...order, fulfillmentStatus: 'pending' }), /Confírmalo/);
+  assert.match(logisticsFlowCopy({ ...order, fulfillmentStatus: 'ready_to_ship' }), /seguimiento/);
+});
+
+test('el formulario de enviado exige transportista y URL válida', () => {
+  assert.deepEqual(STORE_SHIPPING_CARRIERS.map((carrier) => carrier.value), ['shaloom', 'olva', 'marvisuar', 'dinsides', 'nosotros', 'otro']);
+  assert.equal(storeShipInputError({ carrier: '', trackingNumber: '', trackingUrl: '' }), 'Elige el transportista.');
+  assert.match(storeShipInputError({ carrier: 'olva', trackingNumber: '1', trackingUrl: 'olva.pe/x' }), /http/);
+  assert.equal(storeShipInputError({ carrier: 'shaloom', trackingNumber: 'ABC', trackingUrl: 'https://shalom.pe/t/ABC' }), null);
+  assert.equal(storeShipInputError({ carrier: 'nosotros', trackingNumber: '', trackingUrl: '' }), null);
 });

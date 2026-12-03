@@ -58,7 +58,7 @@ export function deliveryLabel(order: ManagedOrderDeliveryInput) {
   if (carrier) return carrier;
   if (type === 'envio') return 'Envío';
   if (order.shipping?.trackingCode) return 'Envío';
-  if (order.channelCode !== 'manual') return 'Marketplace';
+  if (order.channelCode !== 'manual' && order.channelCode !== 'external') return 'Marketplace';
   return '—';
 }
 
@@ -120,6 +120,8 @@ export function buildManagedOrderSummaryFilters(input: Pick<ManagedOrderListFilt
 export type ManagedOrderSummaryGroup = {
   channelCode: string;
   channelName?: string | null;
+  /** Tienda web (limbo / reset) del canal external: cuenta en su propia pestaña. */
+  storeBrand?: string | null;
   fulfillmentStatus: string;
   ordersCount: number;
   salesTotal: number;
@@ -134,6 +136,11 @@ export type ManagedOrderChannelTab = {
   share: number;
 };
 
+/** Pestaña a la que suma un grupo: la tienda web (limbo / reset) o el código del canal. */
+function summaryGroupChannel(group: ManagedOrderSummaryGroup) {
+  return group.storeBrand || group.channelCode;
+}
+
 /** Pestañas de canal: Todos primero y luego cada canal del catálogo, aunque no tenga pedidos. */
 export function managedOrderChannelTabs(
   groups: ManagedOrderSummaryGroup[],
@@ -141,18 +148,19 @@ export function managedOrderChannelTabs(
 ): ManagedOrderChannelTab[] {
   const totals = new Map<string, { ordersCount: number; salesTotal: number }>();
   for (const group of groups) {
-    const current = totals.get(group.channelCode) || { ordersCount: 0, salesTotal: 0 };
+    const code = summaryGroupChannel(group);
+    const current = totals.get(code) || { ordersCount: 0, salesTotal: 0 };
     current.ordersCount += Number(group.ordersCount) || 0;
     current.salesTotal += Number(group.salesTotal) || 0;
-    totals.set(group.channelCode, current);
+    totals.set(code, current);
   }
   const allSales = [...totals.values()].reduce((sum, entry) => sum + entry.salesTotal, 0);
   const allOrders = [...totals.values()].reduce((sum, entry) => sum + entry.ordersCount, 0);
   const share = (sales: number) => (allSales > 0 ? Math.round((sales / allSales) * 100) : 0);
   const known = new Set(catalog.map((channel) => channel.code));
   const extra = groups
-    .filter((group) => !known.has(group.channelCode))
-    .map((group) => ({ code: group.channelCode, name: group.channelName || group.channelCode }))
+    .filter((group) => !known.has(summaryGroupChannel(group)))
+    .map((group) => ({ code: summaryGroupChannel(group), name: group.channelName || group.channelCode }))
     .filter((channel, index, list) => list.findIndex((entry) => entry.code === channel.code) === index);
   return [
     { code: 'all', label: 'Todos', ordersCount: allOrders, salesTotal: allSales, share: allSales > 0 ? 100 : 0 },
@@ -168,7 +176,7 @@ export function managedOrderStageCounts(groups: ManagedOrderSummaryGroup[], chan
   const counts: Record<string, number> = { all: 0 };
   for (const stage of MANAGED_ORDER_STAGES) counts[stage.value] = 0;
   for (const group of groups) {
-    if (channelCode !== 'all' && group.channelCode !== channelCode) continue;
+    if (channelCode !== 'all' && summaryGroupChannel(group) !== channelCode) continue;
     const count = Number(group.ordersCount) || 0;
     counts.all += count;
     const stage = MANAGED_ORDER_STAGES.find((entry) => (entry.statuses as readonly string[]).includes(group.fulfillmentStatus));
