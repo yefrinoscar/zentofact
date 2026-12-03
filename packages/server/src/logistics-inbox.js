@@ -347,8 +347,8 @@ function whereClause(filters, values, { forStage, ignoreDeadline } = {}) {
 const ITEMS_SQL = `coalesce((
   select jsonb_agg(jsonb_build_object(
     'id', oi.id,
-    'sku', nullif(trim(coalesce(p.main_sku, psku.main_sku, oi.main_sku, oi.sku, oi.provider_sku, '')), ''),
-    'main_sku', nullif(trim(coalesce(p.main_sku, psku.main_sku, oi.main_sku, '')), ''),
+    'sku', nullif(trim(coalesce(p.main_sku, psku_exact.main_sku, psku_alias.main_sku, oi.main_sku, oi.sku, oi.provider_sku, '')), ''),
+    'main_sku', nullif(trim(coalesce(p.main_sku, psku_exact.main_sku, psku_alias.main_sku, oi.main_sku, '')), ''),
     'provider_sku', oi.provider_sku,
     'shop_sku', coalesce(
       nullif(trim(listing.shop_sku), ''),
@@ -360,7 +360,8 @@ const ITEMS_SQL = `coalesce((
     'quantity', oi.quantity,
     'image_url', coalesce(
       nullif(p.image_url, ''),
-      nullif(psku.image_url, ''),
+      nullif(psku_exact.image_url, ''),
+      nullif(psku_alias.image_url, ''),
       nullif(listing.metadata->'images'->>0, ''),
       nullif(listing.metadata->'images'->0->>'Url', ''),
       nullif(listing.metadata->'images'->0->>'url', ''),
@@ -372,8 +373,24 @@ const ITEMS_SQL = `coalesce((
   ) order by oi.id)
   from order_items oi
   left join products p on p.id=oi.product_id
-  left join products psku
-    on psku.main_sku = coalesce(nullif(oi.main_sku, ''), nullif(oi.sku, ''))
+  left join products psku_exact
+    on psku_exact.main_sku = coalesce(nullif(oi.main_sku, ''), nullif(oi.sku, ''))
+  left join lateral (
+    -- Las tiendas web (limbo.pe) a veces mandan el código anterior del
+    -- producto; el catálogo guarda esos alias en attributes.excel_codes.
+    select alias.main_sku, alias.image_url
+    from products alias
+    where oi.product_id is null
+      and psku_exact.id is null
+      and nullif(trim(coalesce(oi.main_sku, oi.sku, '')), '') is not null
+      and exists (
+        select 1
+        from jsonb_array_elements_text(coalesce(alias.attributes->'excel_codes', '[]'::jsonb)) excel_code
+        where upper(trim(excel_code)) = upper(trim(coalesce(nullif(oi.main_sku, ''), oi.sku)))
+      )
+    order by alias.id
+    limit 1
+  ) psku_alias on true
   left join product_listings listing on listing.id = oi.listing_id
   where oi.order_id=o.id
 ), '[]'::jsonb) as items`;
