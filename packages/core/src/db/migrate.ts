@@ -2064,7 +2064,42 @@ export async function runMigrations(pool: Pool): Promise<void> {
   await pool.query(SUNAT_LEDGER_DDL);
   await pool.query(STORE_INTEGRATION_DDL);
   await pool.query(MEDUSA_CHANNEL_DDL);
+  await pool.query(STORE_PROMISED_SHIPPING_BACKFILL);
 }
+
+// Pedidos de tienda web (canal external) sin fecha prometida: la tienda no la
+// manda, así que se deriva con la misma regla que storePromisedShippingAt
+// (packages/server/src/integration/settings.js): N días hábiles (lun–vie, Lima)
+// después de la compra según settings.shipByBusinessDays (por defecto 1), a
+// mediodía de Lima. Idempotente: solo toca filas con la fecha en null.
+const STORE_PROMISED_SHIPPING_BACKFILL = `
+  UPDATE orders o
+  SET promised_shipping_at = (
+    SELECT (d::date + time '12:00') AT TIME ZONE 'America/Lima'
+    FROM generate_series(
+      (o.ordered_at AT TIME ZONE 'America/Lima')::date + CASE WHEN rule.days = 0 THEN 0 ELSE 1 END,
+      (o.ordered_at AT TIME ZONE 'America/Lima')::date + 60,
+      interval '1 day'
+    ) AS d
+    WHERE rule.days = 0 OR extract(isodow FROM d) < 6
+    ORDER BY d
+    OFFSET greatest(rule.days, 1) - 1
+    LIMIT 1
+  )
+  FROM order_channel_accounts a
+  JOIN order_channels ch ON ch.id = a.channel_id
+  CROSS JOIN LATERAL (
+    SELECT CASE
+      WHEN coalesce(a.settings->>'shipByBusinessDays', '') ~ '^[0-9]+$'
+        THEN least((a.settings->>'shipByBusinessDays')::int, 30)
+      ELSE 1
+    END AS days
+  ) AS rule
+  WHERE a.id = o.channel_account_id
+    AND ch.code = 'external'
+    AND o.promised_shipping_at IS NULL
+    AND o.ordered_at IS NOT NULL
+`;
 
 // Tiendas Medusa: una cuenta del canal external con settings.source='medusa'.
 // La conexión (URL del backend y clave secreta cifrada) vive en

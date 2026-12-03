@@ -1,5 +1,6 @@
 export type LogisticsStage = 'pending' | 'ready' | 'shipped';
-export type LogisticsChannel = 'falabella' | 'ripley' | 'mercado_libre' | 'manual';
+/** limbo / reset filtran las tiendas web (canal external) por marca; manual es la venta en tienda. */
+export type LogisticsChannel = 'falabella' | 'ripley' | 'mercado_libre' | 'limbo' | 'reset' | 'manual';
 
 /** Canales propios de la tienda: venta manual y pedidos que llegan por API desde la web. */
 export const OWN_STORE_CHANNELS = ['manual', 'external'] as const;
@@ -57,6 +58,8 @@ export const LOGISTICS_CHANNELS: Array<{ value: 'all' | LogisticsChannel; label:
   { value: 'falabella', label: 'Falabella' },
   { value: 'ripley', label: 'Ripley' },
   { value: 'mercado_libre', label: 'Mercado Libre' },
+  { value: 'limbo', label: 'limbo.pe' },
+  { value: 'reset', label: 'reset.pe' },
   { value: 'manual', label: 'Tienda' },
 ];
 
@@ -64,6 +67,8 @@ export type LogisticsEnabledChannels = {
   falabella?: boolean;
   ripley?: boolean;
   mercado_libre?: boolean;
+  limbo?: boolean;
+  reset?: boolean;
   manual?: boolean;
 };
 
@@ -96,7 +101,7 @@ export const LOGISTICS_URGENCIES: Array<{
   { value: 'overdue', label: 'Vencidos', description: 'Fuera de plazo', dotClass: 'bg-rose-500', railClass: 'border-l-rose-500', textClass: 'text-rose-700', pillClass: 'bg-rose-600 text-white' },
   { value: 'today', label: 'Vencen hoy', description: 'Prioridad inmediata', dotClass: 'bg-orange-400', railClass: 'border-l-orange-400', textClass: 'text-orange-700', pillClass: 'bg-orange-100 text-orange-800' },
   { value: 'tomorrow', label: 'Vencen mañana', description: 'Preparar con anticipación', dotClass: 'bg-indigo-400', railClass: 'border-l-indigo-400', textClass: 'text-indigo-700', pillClass: 'bg-indigo-50 text-indigo-700' },
-  { value: 'later', label: 'Próximos', description: 'Después de mañana o sin fecha', dotClass: 'bg-slate-300', railClass: 'border-l-slate-300', textClass: 'text-slate-600', pillClass: 'bg-slate-100 text-slate-600' },
+  { value: 'later', label: 'Próximos', description: 'Después de mañana', dotClass: 'bg-slate-300', railClass: 'border-l-slate-300', textClass: 'text-slate-600', pillClass: 'bg-slate-100 text-slate-600' },
 ];
 
 export const BANDEJA_DEADLINE_FILTERS = LOGISTICS_URGENCIES.filter((item) => (
@@ -108,15 +113,33 @@ export function bandejaDeadlineFilter(urgency: LogisticsUrgency | null): 'today'
   return null;
 }
 
-export type BandejaDeadlineDateCount = { date: string; count: number };
+export type BandejaDeadlineDateCount = { date: string | null; count: number };
+
+/** Clave del filtro de plazo para pedidos propios sin fecha prometida (igual que el API). */
+export const BANDEJA_UNDATED_KEY = 'sin-plazo';
+export const BANDEJA_UNDATED_LABEL = 'Sin plazo';
+const DEADLINE_DATE_KEY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Normaliza la clave de plazo: una fecha YYYY-MM-DD o «sin plazo» (null, 'null', vacío). */
+export function bandejaDeadlineKey(key?: string | null) {
+  const text = String(key ?? '').trim();
+  return DEADLINE_DATE_KEY.test(text) ? text : BANDEJA_UNDATED_KEY;
+}
+
+function orderDeadlineKey(order: LogisticsOrderLike) {
+  const deadline = parseLogisticsDate(order.promisedShippingAt);
+  return deadline ? limaDeadlineKey(deadline) : BANDEJA_UNDATED_KEY;
+}
 
 export function limaDeadlineKey(date: Date) {
   return limaDateKey(date);
 }
 
-export function formatBandejaDeadlineDate(key: string, now: Date) {
-  const [year, month, day] = key.split('-').map(Number);
-  if (!year || !month || !day) return key;
+export function formatBandejaDeadlineDate(key: string | null | undefined, now: Date) {
+  const normalized = bandejaDeadlineKey(key);
+  if (normalized === BANDEJA_UNDATED_KEY) return BANDEJA_UNDATED_LABEL;
+  const [year, month, day] = normalized.split('-').map(Number);
+  if (!year || !month || !day) return BANDEJA_UNDATED_LABEL;
   const label = new Intl.DateTimeFormat('es-PE', {
     timeZone: 'UTC',
     day: 'numeric',
@@ -126,15 +149,32 @@ export function formatBandejaDeadlineDate(key: string, now: Date) {
   return label.replace('septiembre', 'setiembre');
 }
 
-export function laterBandejaDeadlineDates(dates: BandejaDeadlineDateCount[], now: Date) {
+// Fechas posteriores a mañana en orden, y al final «Sin plazo» si queda algún pedido sin fecha.
+export function laterBandejaDeadlineDates(dates: BandejaDeadlineDateCount[], now: Date): Array<{ date: string; count: number }> {
   const tomorrow = limaDateKey(new Date(now.getTime() + 24 * 60 * 60 * 1000));
-  return dates
-    .filter((item) => item.count > 0 && item.date > tomorrow)
-    .sort((left, right) => left.date.localeCompare(right.date));
+  const later = new Map<string, number>();
+  for (const item of dates) {
+    const key = bandejaDeadlineKey(item.date);
+    const count = Number(item.count) || 0;
+    if (count <= 0 || (key !== BANDEJA_UNDATED_KEY && key <= tomorrow)) continue;
+    later.set(key, (later.get(key) || 0) + count);
+  }
+  return [...later.entries()]
+    .map(([date, count]) => ({ date, count }))
+    .sort((left, right) => (
+      left.date === BANDEJA_UNDATED_KEY ? 1 : right.date === BANDEJA_UNDATED_KEY ? -1 : left.date.localeCompare(right.date)
+    ));
 }
 
 export function bandejaDeadlineDateCount(dates: BandejaDeadlineDateCount[], key: string) {
-  return dates.find((item) => item.date === key)?.count || 0;
+  const target = bandejaDeadlineKey(key);
+  return dates.reduce((total, item) => total + (bandejaDeadlineKey(item.date) === target ? Number(item.count) || 0 : 0), 0);
+}
+
+/** Grupo de la lista para un pedido «Próximos»: su fecha, o «Sin plazo» si no tiene. */
+export function laterBandejaGroup(order: LogisticsOrderLike, now: Date) {
+  const key = orderDeadlineKey(order);
+  return { key, label: formatBandejaDeadlineDate(key, now) };
 }
 
 // Agrupa la página visible por urgencia en el orden operativo (vencidos primero).
@@ -463,7 +503,7 @@ export function logisticsElapsedLabel(value: string | null | undefined, now: Dat
 
 export function logisticsDeadlineLabel(order: LogisticsOrderLike, now: Date) {
   const deadline = parseLogisticsDate(order.promisedShippingAt);
-  if (!deadline) return 'Sin plazo informado';
+  if (!deadline) return BANDEJA_UNDATED_LABEL;
   const urgency = logisticsUrgency(order, now);
   if (urgency === 'overdue') {
     const minutes = Math.max(1, Math.floor((now.getTime() - deadline.getTime()) / 60_000));
@@ -719,9 +759,8 @@ export function applyLogisticsReadyToInbox<T extends LogisticsInboxSnapshot>(
   if (!removed.length) return inbox;
   const dates = (inbox.counts.dates || []).map((item) => ({ ...item }));
   for (const order of removed) {
-    const deadline = parseLogisticsDate(order.promisedShippingAt);
-    if (!deadline) continue;
-    const item = dates.find((row) => row.date === limaDeadlineKey(deadline));
+    const key = orderDeadlineKey(order);
+    const item = dates.find((row) => bandejaDeadlineKey(row.date) === key);
     if (item) item.count = Math.max(0, item.count - 1);
   }
   return {
@@ -757,9 +796,8 @@ export function applyLogisticsDeliveredToInbox<T extends LogisticsInboxSnapshot>
       readyRemoved += 1;
       if (!labelWasPrinted(order)) readyUnprintedRemoved += 1;
     } else pendingRemoved += 1;
-    const deadline = parseLogisticsDate(order.promisedShippingAt);
-    if (!deadline) continue;
-    const item = dates.find((row) => row.date === limaDeadlineKey(deadline));
+    const key = orderDeadlineKey(order);
+    const item = dates.find((row) => bandejaDeadlineKey(row.date) === key);
     if (item) item.count = Math.max(0, item.count - 1);
   }
   return {

@@ -9,7 +9,7 @@ import {
 } from './store-order-payload.js';
 import { planStoreStep } from './store-fulfillment.js';
 import { documentTransitions } from './events.js';
-import { buildPolicy, documentRequirementForIssuance, storeSettings } from './settings.js';
+import { buildPolicy, documentRequirementForIssuance, storePromisedShippingAt, storeSettings } from './settings.js';
 import { assertScope, authenticateApiKey } from './auth.js';
 import { generateApiKey } from './crypto.js';
 import { automaticEmissionInput, classifyEmissionError } from './document-jobs.js';
@@ -292,4 +292,36 @@ test('auth: llave válida, entorno distinto, revocada, secreto incorrecto y cuen
   await assert.rejects(authenticateApiKey(keyDb(keyRow(live)), `Bearer ${live.token}`, { env }),
     (error) => /test/.test(error.message));
   assert.throws(() => assertScope(['orders:read'], 'orders:write'), (error) => error.code === 'forbidden_scope');
+});
+
+test('plazo de despacho de la tienda: siguiente día hábil en Lima, a mediodía', () => {
+  // Martes 1-dic 22:20 Lima (ya es miércoles en UTC) → miércoles 2-dic 12:00 Lima.
+  assert.equal(storePromisedShippingAt('2026-12-02T03:20:19.691Z'), '2026-12-02T17:00:00.000Z');
+  // Viernes → lunes; sábado y domingo → lunes.
+  assert.equal(storePromisedShippingAt('2026-12-04T15:00:00.000Z'), '2026-12-07T17:00:00.000Z');
+  assert.equal(storePromisedShippingAt('2026-12-05T15:00:00.000Z'), '2026-12-07T17:00:00.000Z');
+  assert.equal(storePromisedShippingAt('2026-12-06T15:00:00.000Z'), '2026-12-07T17:00:00.000Z');
+  // Regla por tienda: 0 = mismo día, 2 = dos días hábiles.
+  assert.equal(storePromisedShippingAt('2026-12-03T15:00:00.000Z', 0), '2026-12-03T17:00:00.000Z');
+  assert.equal(storePromisedShippingAt('2026-12-03T15:00:00.000Z', 2), '2026-12-07T17:00:00.000Z');
+  assert.equal(storePromisedShippingAt(null), null);
+  assert.equal(storePromisedShippingAt('no-fecha'), null);
+  assert.equal(storeSettings({ settings: {} }).shipByBusinessDays, 1);
+  assert.equal(storeSettings({ settings: { shipByBusinessDays: 3 } }).shipByBusinessDays, 3);
+  assert.equal(storeSettings({ settings: { shipByBusinessDays: -1 } }).shipByBusinessDays, 1);
+  assert.equal(storeSettings({ settings: { shipByBusinessDays: 'x' } }).shipByBusinessDays, 1);
+});
+
+test('PUT de tienda sin fecha prometida: se deriva de la regla y respeta la ya guardada', () => {
+  const { value } = validateStoreOrderPayload(sampleOrder(), 'order_01');
+  const derived = mapStoreOrderToIngest(value, { account: { id: 9, companyId: 1, settings: {} }, existing: null });
+  assert.equal(derived.promisedShippingAt, storePromisedShippingAt(value.orderedAt, 1));
+  assert.ok(derived.promisedShippingAt);
+  const slower = mapStoreOrderToIngest(value, { account: { id: 9, companyId: 1, settings: { shipByBusinessDays: 3 } }, existing: null });
+  assert.equal(slower.promisedShippingAt, storePromisedShippingAt(value.orderedAt, 3));
+  const kept = mapStoreOrderToIngest(value, {
+    account: { id: 9, companyId: 1, settings: {} },
+    existing: { order_status: 'new', fulfillment_status: 'pending', promised_shipping_at: '2026-12-10T17:00:00.000Z' },
+  });
+  assert.equal(kept.promisedShippingAt, '2026-12-10T17:00:00.000Z');
 });

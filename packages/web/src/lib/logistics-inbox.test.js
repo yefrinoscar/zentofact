@@ -53,6 +53,9 @@ import {
   bandejaDeadlineFilter,
   formatBandejaDeadlineDate,
   laterBandejaDeadlineDates,
+  laterBandejaGroup,
+  bandejaDeadlineDateCount,
+  BANDEJA_UNDATED_KEY,
   LOGISTICS_STAGES,
   LOGISTICS_URGENCIES,
   productImageCandidates,
@@ -80,7 +83,7 @@ test('nombres cortos y colores por canal', () => {
   assert.equal(logisticsChannelLabel('falabella'), 'Falabella');
   assert.equal(logisticsChannelLabel('manual'), 'Tienda');
   assert.equal(logisticsChannelLabel('mercado_libre'), 'Mercado Libre');
-  assert.deepEqual(visibleLogisticsChannels({ ripley: false }).map((item) => item.value), ['all', 'falabella', 'mercado_libre', 'manual']);
+  assert.deepEqual(visibleLogisticsChannels({ ripley: false }).map((item) => item.value), ['all', 'falabella', 'mercado_libre', 'limbo', 'reset', 'manual']);
   assert.equal(visibleLogisticsChannels().some((item) => item.value === 'ripley'), true);
   assert.match(logisticsChannelClass('ripley'), /violet/);
   assert.match(logisticsChannelClass('manual'), /teal/);
@@ -154,7 +157,7 @@ test('la urgencia y el plazo se leen como en la bandeja Falabella', () => {
   assert.match(logisticsDeadlineLabel({ promisedShippingAt: '2026-09-02T14:00:00.000Z' }, now), /^Hoy · /);
   assert.match(logisticsDeadlineLabel({ promisedShippingAt: '2026-09-02T22:00:00.000Z' }, now), /^Hoy · /);
   assert.match(logisticsDeadlineLabel({ promisedShippingAt: '2026-09-03T17:00:00.000Z' }, now), /^Mañana · /);
-  assert.equal(logisticsDeadlineLabel({ promisedShippingAt: null }, now), 'Sin plazo informado');
+  assert.equal(logisticsDeadlineLabel({ promisedShippingAt: null }, now), 'Sin plazo');
   assert.equal(isActiveLogisticsDeadline({ promisedShippingAt: null }, now), false);
   assert.equal(isActiveLogisticsDeadline({ promisedShippingAt: '2026-09-01T22:00:00.000Z' }, now), true);
   assert.equal(isActiveLogisticsDeadline({ promisedShippingAt: '2026-09-02T14:00:00.000Z' }, now), true);
@@ -318,6 +321,48 @@ test('copy operativa de bandeja', () => {
     logisticsReadySuccessCopy({ channelCode: 'falabella', externalOrderNumber: 'PV-10001' }),
     /imprimir la etiqueta/,
   );
+});
+
+test('los pedidos sin fecha prometida nunca muestran «null»: van a «Sin plazo» al final', () => {
+  const now = new Date('2026-09-02T15:00:00.000Z');
+  // El API antiguo mandaba String(null) como fecha del grupo sin plazo.
+  const dates = [
+    { date: 'null', count: 2 },
+    { date: '2026-09-08', count: 1 },
+    { date: null, count: 1 },
+    { date: BANDEJA_UNDATED_KEY, count: 0 },
+    { date: '2026-09-05', count: 3 },
+  ];
+  const later = laterBandejaDeadlineDates(dates, now);
+  assert.deepEqual(later, [
+    { date: '2026-09-05', count: 3 },
+    { date: '2026-09-08', count: 1 },
+    { date: BANDEJA_UNDATED_KEY, count: 3 },
+  ]);
+  assert.deepEqual(later.map((item) => formatBandejaDeadlineDate(item.date, now)), ['5 de setiembre', '8 de setiembre', 'Sin plazo']);
+  assert.equal(formatBandejaDeadlineDate('null', now), 'Sin plazo');
+  assert.equal(formatBandejaDeadlineDate(null, now), 'Sin plazo');
+  assert.equal(bandejaDeadlineDateCount(dates, BANDEJA_UNDATED_KEY), 3);
+  assert.deepEqual(laterBandejaDeadlineDates([{ date: null, count: 0 }], now), []);
+  assert.deepEqual(laterBandejaGroup({ promisedShippingAt: null }, now), { key: BANDEJA_UNDATED_KEY, label: 'Sin plazo' });
+  assert.deepEqual(laterBandejaGroup({ promisedShippingAt: '2026-09-05T17:00:00.000Z' }, now), { key: '2026-09-05', label: '5 de setiembre' });
+});
+
+test('un pedido de tienda con fecha derivada cae en los chips normales de fecha', () => {
+  const now = new Date('2026-09-02T15:00:00.000Z');
+  // Fecha prometida que el API deriva: siguiente día hábil, mediodía de Lima.
+  assert.equal(logisticsUrgency({ channelCode: 'external', promisedShippingAt: '2026-09-03T17:00:00.000Z' }, now), 'tomorrow');
+  assert.deepEqual(laterBandejaGroup({ channelCode: 'external', promisedShippingAt: '2026-09-07T17:00:00.000Z' }, now), { key: '2026-09-07', label: '7 de setiembre' });
+});
+
+test('marcar listo descuenta del chip «Sin plazo» al pedido sin fecha', () => {
+  const inbox = {
+    orders: [{ id: 20, promisedShippingAt: null }, { id: 21, promisedShippingAt: null }],
+    counts: { pending: 2, ready: 0, readyUnprinted: 0, shipped: 0, dates: [{ date: BANDEJA_UNDATED_KEY, count: 2 }] },
+    totalCount: 2,
+  };
+  assert.deepEqual(applyLogisticsReadyToInbox(inbox, [20]).counts.dates, [{ date: BANDEJA_UNDATED_KEY, count: 1 }]);
+  assert.deepEqual(applyLogisticsReadyToInbox(inbox, [20, 21]).counts.dates, []);
 });
 
 test('marcar listo saca el pedido de pendientes y lo cuenta en listos', () => {
