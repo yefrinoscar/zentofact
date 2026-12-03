@@ -316,6 +316,16 @@ test('la consulta de bandeja lee fotos Ripley de product_medias', async () => {
   assert.match(listSql, /media_url/);
 });
 
+test('la consulta de bandeja resuelve SKUs antiguos de tienda web por excel_codes', async () => {
+  const db = new InboxDb();
+  await listLogisticsInbox({ stage: 'pending' }, db, { ripleyEnabled: true });
+  const listSql = db.queries.find((query) => query.sql.includes('image_url'))?.sql || '';
+  assert.match(listSql, /left join lateral[\s\S]*excel_codes[\s\S]*psku_alias/);
+  assert.match(listSql, /psku_exact\.id is null/);
+  assert.match(listSql, /nullif\(psku_alias\.image_url, ''\)/);
+  assert.match(listSql, /coalesce\(p\.main_sku, psku_exact\.main_sku, psku_alias\.main_sku, oi\.main_sku, ''\)/);
+});
+
 for (const mediaUrl of [
   'https://home.ripley.com.pe/desk.jpg',
   '/media/product/image/2bdc44c6-94f2-4927-8a86-6c199e72f2ff',
