@@ -27,6 +27,9 @@ import type {
   EarningsSortBy,
   EarningsSortDir,
   SalespersonEarningSalesResponse,
+  SalesProductSuggestionsResponse,
+  SalespersonSalesFilter,
+  SalespersonSalesResponse,
   SalespersonEarningsResponse,
 } from './salesperson-earnings-presentation';
 import type {
@@ -450,6 +453,10 @@ const apiHttp = {
     limit?: number;
     offset?: number;
   } = {}) => req<SalespersonEarningsResponse>(`/dashboard/salesperson-earnings${qs(filter)}`),
+  listSalespersonSales: (filter: SalespersonSalesFilter = {}) =>
+    req<SalespersonSalesResponse>(`/dashboard/salesperson-earnings/sales${qs(filter)}`),
+  suggestSalespersonSaleProducts: (filter: { from?: string; to?: string; search?: string; limit?: number } = {}) =>
+    req<SalesProductSuggestionsResponse>(`/dashboard/salesperson-earnings/products${qs(filter)}`),
   listSalespersonEarningSales: (userId: string, filter: { from?: string; to?: string; limit?: number; offset?: number } = {}) =>
     req<SalespersonEarningSalesResponse>(`/dashboard/salesperson-earnings/${encodeURIComponent(userId)}/sales${qs(filter)}`),
   refreshDashboard: () => req('/dashboard/refresh', { method: 'POST' }),
