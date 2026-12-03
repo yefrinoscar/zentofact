@@ -4,6 +4,10 @@ import {
   commissionShare,
   listSalespersonEarningSales,
   listSalespersonEarnings,
+  listSalespersonSales,
+  parseProductKey,
+  parseSalesFilters,
+  suggestSalespersonSaleProducts,
   parseEarningsFilters,
   parseEarningsRange,
   summarizeEarnings,
@@ -160,4 +164,57 @@ test('la regla y la comisión por línea no exigen Producto enlazado', async () 
   assert.equal(result.sales[0].commissionRule, 'catalog');
   assert.equal(result.sales[0].linesWithoutCommission, 0);
   assert.equal(result.sales[0].items[0].unitCommission, 6);
+});
+
+test('el filtro de producto acepta solo claves de producto o SKU', () => {
+  assert.equal(parseProductKey(''), null);
+  assert.equal(parseProductKey('p:12'), 'p:12');
+  assert.equal(parseProductKey('s:AG301'), 's:AG301');
+  assert.throws(() => parseProductKey('x:1'), /Producto inválido/);
+  assert.throws(() => parseProductKey("p:1' or 1=1"), /Producto inválido/);
+  const filters = parseSalesFilters({ product: 'p:3', payment: 'paid', rule: 'incomplete' }, '2026-11-02');
+  assert.equal(filters.product, 'p:3');
+  assert.equal(filters.sortBy, 'soldAt');
+  assert.equal(filters.sortDir, 'desc');
+  assert.throws(() => parseSalesFilters({ sortBy: 'salesperson' }, '2026-11-02'), /sortBy inválido/);
+});
+
+test('todos los pedidos filtra por producto con parámetro y suma el pedido completo', async () => {
+  const calls = [];
+  const db = {
+    async query(sql, values) {
+      calls.push({ sql: compact(sql), values });
+      return {
+        rows: [{
+          id: 9, created_by: 'u1', salesperson_name: 'Ana', payment_status: 'paid', total: '120', commission: '6',
+          lines_count: 2, priced_lines: 2, units: '3', commission_rule: 'catalog', sold_at: '2026-10-12T15:00:00Z',
+          external_order_number: 'V-1', customer_name: 'Rosa', items: [],
+          totals: { orders_count: 1, sales_total: '120', commission: '6', paid_commission: '6' },
+        }],
+      };
+    },
+  };
+  const result = await listSalespersonSales({ from: '2026-10-01', to: '2026-10-31', product: 's:AG301' }, db);
+  const { sql, values } = calls[0];
+  assert.ok(values.includes('s:AG301'));
+  assert.equal(sql.includes('ag301'), false);
+  assert.ok(sql.includes("then 'p:' || oi.product_id"));
+  assert.equal(result.sales[0].salespersonName, 'Ana');
+  assert.deepEqual(result.totals, { ordersCount: 1, salesTotal: 120, commission: 6, paidCommission: 6 });
+});
+
+test('las sugerencias de producto buscan por nombre o código entre lo vendido', async () => {
+  const calls = [];
+  const db = {
+    async query(sql, values) {
+      calls.push({ sql: compact(sql), values });
+      return { rows: [{ key: 'p:1', name: 'Coche Bastón', sku: 'AG301', orders_count: 4, units: '5' }] };
+    },
+  };
+  const result = await suggestSalespersonSaleProducts({ from: '2026-10-01', to: '2026-10-31', search: 'ag3' }, db);
+  const { sql, values } = calls[0];
+  assert.ok(values.includes('ag3'));
+  assert.ok(sql.includes("line.name ilike '%' ||"));
+  assert.ok(sql.includes("coalesce(line.sku, '') ilike '%' ||"));
+  assert.deepEqual(result.products, [{ key: 'p:1', name: 'Coche Bastón', sku: 'AG301', ordersCount: 4, units: 5 }]);
 });

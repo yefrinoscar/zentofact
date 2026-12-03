@@ -382,6 +382,20 @@ app.get('/dashboard/salesperson-earnings', async (c) => {
     return ok(c, data);
   } catch (e) { return fail(c, e, Number(e?.status || 400)); }
 });
+app.get('/dashboard/salesperson-earnings/sales', async (c) => {
+  try {
+    const data = await salespersonEarnings.listSalespersonSales(c.req.query());
+    c.header('Cache-Control', 'private, no-store');
+    return ok(c, data);
+  } catch (e) { return fail(c, e, Number(e?.status || 400)); }
+});
+app.get('/dashboard/salesperson-earnings/products', async (c) => {
+  try {
+    const data = await salespersonEarnings.suggestSalespersonSaleProducts(c.req.query());
+    c.header('Cache-Control', 'private, no-store');
+    return ok(c, data);
+  } catch (e) { return fail(c, e, Number(e?.status || 400)); }
+});
 app.get('/dashboard/salesperson-earnings/:userId/sales', async (c) => {
   try {
     const data = await salespersonEarnings.listSalespersonEarningSales(c.req.param('userId'), c.req.query());

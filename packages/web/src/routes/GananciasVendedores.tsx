@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from '@tanstack/react-table';
 import { ArrowDown, ArrowUp, ArrowUpDown, HandCoins, Search, TriangleAlert, X } from 'lucide-react';
@@ -6,43 +6,36 @@ import api from '../lib/api';
 import { cn } from '../lib/cn';
 import DocumentDateRangePicker from '../components/DocumentDateRangePicker';
 import { DataTablePagination } from '../components/ui/data-table';
-import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Skeleton } from '../components/ui/skeleton';
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../components/ui/sheet';
+import { Tabs, TabsList, TabsTrigger } from '../components/ui/tabs';
+import { EMPTY_SALES_FILTERS, SalesFiltersBar, SalesList, type SalesListFilters } from './VendedoresPedidos';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TablePanel, TableRow } from '../components/ui/table';
 import {
   defaultDocumentDateRange,
-  documentDateRangeLabel,
   type DocumentDateRange,
 } from '../lib/documentDateRange';
 import {
   EARNINGS_PAGE_SIZE,
   EARNINGS_QUERY_KEY,
-  EARNINGS_SALES_PAGE_SIZE,
-  commissionRuleHint,
-  commissionRuleIsIncomplete,
-  commissionRuleLabel,
-  earningPaymentLabel,
   earningsKpis,
   formatCommissionShare,
   formatEarningCount,
   formatEarningMoney,
-  formatSaleDate,
   incompleteCommissionLabel,
   nextEarningsSort,
   ordersLabel,
-  saleItemsLabel,
   salespersonSubtitle,
   type EarningsKpi,
   type EarningsSortBy,
   type EarningsSortDir,
   type SalespersonEarningRow,
-  type SalespersonEarningSale,
 } from '../lib/salesperson-earnings-presentation';
 
 type ColumnId = 'name' | 'orders' | 'salesTotal' | 'commission' | 'commissionShare' | 'averageTicket';
+
+type TabId = 'summary' | 'orders';
 
 const COLUMN_CLASS: Record<ColumnId, string> = {
   name: 'w-[38%] sm:w-[28%]',
@@ -55,13 +48,14 @@ const COLUMN_CLASS: Record<ColumnId, string> = {
 
 export default function GananciasVendedores() {
   const queryClient = useQueryClient();
+  const [tab, setTab] = useState<TabId>('summary');
+  const [salesFilters, setSalesFilters] = useState<SalesListFilters>(EMPTY_SALES_FILTERS);
+  const [ordersOffset, setOrdersOffset] = useState(0);
   const [range, setRange] = useState<DocumentDateRange>(() => defaultDocumentDateRange());
   const [search, setSearch] = useState('');
   const [submittedSearch, setSubmittedSearch] = useState('');
   const [sort, setSort] = useState<{ sortBy: EarningsSortBy; sortDir: EarningsSortDir }>({ sortBy: 'commission', sortDir: 'desc' });
   const [offset, setOffset] = useState(0);
-  const [selected, setSelected] = useState<SalespersonEarningRow | null>(null);
-  const [salesOffset, setSalesOffset] = useState(0);
 
   const filter = {
     from: range.from,
@@ -84,12 +78,14 @@ export default function GananciasVendedores() {
     if (submit || value === '') {
       setSubmittedSearch(value.trim());
       setOffset(0);
+      setOrdersOffset(0);
     }
   };
 
   const applyRange = (next: DocumentDateRange) => {
     setRange(next);
     setOffset(0);
+    setOrdersOffset(0);
   };
 
   const applySort = (column: EarningsSortBy) => {
@@ -97,9 +93,26 @@ export default function GananciasVendedores() {
     setOffset(0);
   };
 
+  // Abrir un vendedor lleva a la pestaña Pedidos filtrada por él.
   const openSalesperson = (row: SalespersonEarningRow) => {
-    setSalesOffset(0);
-    setSelected(row);
+    setSalesFilters({ ...EMPTY_SALES_FILTERS, userId: row.userId });
+    setOrdersOffset(0);
+    setSearch('');
+    setSubmittedSearch('');
+    setTab('orders');
+  };
+
+  const applySalesFilters = (next: SalesListFilters) => {
+    setSalesFilters(next);
+    setOrdersOffset(0);
+  };
+
+  const changeTab = (next: TabId) => {
+    setTab(next);
+    setSearch('');
+    setSubmittedSearch('');
+    setOffset(0);
+    setOrdersOffset(0);
   };
 
   const prefetchPage = (nextOffset: number) => {
@@ -175,9 +188,93 @@ export default function GananciasVendedores() {
   const fetching = earningsQuery.isFetching;
   const error = earningsQuery.error instanceof Error ? earningsQuery.error.message : '';
 
+  const ordersMode = tab === 'orders';
+
+  const summaryTable = (
+      <TablePanel aria-label="Ganancias por vendedor" aria-busy={loading || fetching}>
+      {loading ? (
+        <EarningsTableSkeleton />
+      ) : rows.length === 0 ? (
+        <div className="px-5 py-12 text-center">
+          <HandCoins className="mx-auto h-8 w-8 text-muted-foreground" aria-hidden="true" />
+          <p className="mt-3 text-sm font-medium">
+            {submittedSearch ? 'Ningún vendedor coincide' : 'No hay vendedores'}
+          </p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {submittedSearch
+              ? 'Prueba con otro nombre o correo.'
+              : 'Crea un usuario con perfil Vendedor en Usuarios.'}
+          </p>
+        </div>
+      ) : (
+        <div className={cn('min-w-0 transition-opacity', fetching && 'opacity-70')}>
+          <Table className="daisy-table daisy-table-sm table-fixed">
+            <TableHeader>
+              {table.getHeaderGroups().map((group) => (
+                <TableRow key={group.id} className="hover:bg-transparent">
+                  {group.headers.map((header) => (
+                    <TableHead key={header.id} className={cn('h-9 px-3 text-xs', COLUMN_CLASS[header.column.id as ColumnId])}>
+                      {header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())}
+                    </TableHead>
+                  ))}
+                </TableRow>
+              ))}
+            </TableHeader>
+            <TableBody>
+              {table.getRowModel().rows.map((row) => (
+                <TableRow
+                  key={row.id}
+                  className="cursor-pointer align-middle focus-visible:bg-muted/30 focus-visible:outline-none"
+                  tabIndex={0}
+                  aria-label={`Ver ventas de ${row.original.name}`}
+                  onClick={() => openSalesperson(row.original)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      openSalesperson(row.original);
+                    }
+                  }}
+                >
+                  {row.getVisibleCells().map((cell) => (
+                    <TableCell
+                      key={cell.id}
+                      className={cn(
+                        'px-3 py-2.5 tabular-nums',
+                        COLUMN_CLASS[cell.column.id as ColumnId],
+                        (cell.column.id === 'name' || cell.column.id === 'commission') && 'whitespace-normal',
+                      )}
+                    >
+                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                    </TableCell>
+                  ))}
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      )}
+      {!loading && rows.length > 0 ? (
+        <DataTablePagination
+          pageIndex={Math.floor(offset / EARNINGS_PAGE_SIZE)}
+          pageSize={EARNINGS_PAGE_SIZE}
+          totalCount={totalCount}
+          fetching={fetching}
+          onPageChange={(page) => setOffset(page * EARNINGS_PAGE_SIZE)}
+          onPrefetch={(page) => prefetchPage(page * EARNINGS_PAGE_SIZE)}
+        />
+      ) : null}
+    </TablePanel>
+  );
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center gap-2">
+        <Tabs value={tab} onValueChange={(value) => changeTab(value as TabId)}>
+          <TabsList>
+            <TabsTrigger value="summary">Por vendedor</TabsTrigger>
+            <TabsTrigger value="orders">Pedidos</TabsTrigger>
+          </TabsList>
+        </Tabs>
         <div className="relative w-full sm:w-64 lg:w-72">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
@@ -189,9 +286,9 @@ export default function GananciasVendedores() {
                 applySearch(search, true);
               }
             }}
-            placeholder="Buscar vendedor"
+            placeholder={ordersMode ? 'Buscar pedido, cliente o vendedor' : 'Buscar vendedor'}
             className="h-11 px-9 sm:h-9"
-            aria-label="Buscar vendedor por nombre o correo"
+            aria-label={ordersMode ? 'Buscar pedido, cliente o vendedor' : 'Buscar vendedor por nombre o correo'}
           />
           {search ? (
             <button
@@ -206,6 +303,9 @@ export default function GananciasVendedores() {
         </div>
         <DocumentDateRangePicker value={range} onChange={applyRange} />
       </div>
+      {ordersMode ? (
+        <SalesFiltersBar filters={salesFilters} onChange={applySalesFilters} salespeople={rows} range={range} />
+      ) : null}
 
       {error ? (
         <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">
@@ -224,87 +324,15 @@ export default function GananciasVendedores() {
         </p>
       ) : null}
 
-      <TablePanel aria-label="Ganancias por vendedor" aria-busy={loading || fetching}>
-        {loading ? (
-          <EarningsTableSkeleton />
-        ) : rows.length === 0 ? (
-          <div className="px-5 py-12 text-center">
-            <HandCoins className="mx-auto h-8 w-8 text-muted-foreground" aria-hidden="true" />
-            <p className="mt-3 text-sm font-medium">
-              {submittedSearch ? 'Ningún vendedor coincide' : 'No hay vendedores'}
-            </p>
-            <p className="mt-1 text-xs text-muted-foreground">
-              {submittedSearch
-                ? 'Prueba con otro nombre o correo.'
-                : 'Crea un usuario con perfil Vendedor en Usuarios.'}
-            </p>
-          </div>
-        ) : (
-          <div className={cn('min-w-0 transition-opacity', fetching && 'opacity-70')}>
-            <Table className="daisy-table daisy-table-sm table-fixed">
-              <TableHeader>
-                {table.getHeaderGroups().map((group) => (
-                  <TableRow key={group.id} className="hover:bg-transparent">
-                    {group.headers.map((header) => (
-                      <TableHead key={header.id} className={cn('h-9 px-3 text-xs', COLUMN_CLASS[header.column.id as ColumnId])}>
-                        {header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())}
-                      </TableHead>
-                    ))}
-                  </TableRow>
-                ))}
-              </TableHeader>
-              <TableBody>
-                {table.getRowModel().rows.map((row) => (
-                  <TableRow
-                    key={row.id}
-                    className="cursor-pointer align-middle focus-visible:bg-muted/30 focus-visible:outline-none"
-                    tabIndex={0}
-                    aria-label={`Ver ventas de ${row.original.name}`}
-                    onClick={() => openSalesperson(row.original)}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault();
-                        openSalesperson(row.original);
-                      }
-                    }}
-                  >
-                    {row.getVisibleCells().map((cell) => (
-                      <TableCell
-                        key={cell.id}
-                        className={cn(
-                          'px-3 py-2.5 tabular-nums',
-                          COLUMN_CLASS[cell.column.id as ColumnId],
-                          (cell.column.id === 'name' || cell.column.id === 'commission') && 'whitespace-normal',
-                        )}
-                      >
-                        {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                      </TableCell>
-                    ))}
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
-        )}
-        {!loading && rows.length > 0 ? (
-          <DataTablePagination
-            pageIndex={Math.floor(offset / EARNINGS_PAGE_SIZE)}
-            pageSize={EARNINGS_PAGE_SIZE}
-            totalCount={totalCount}
-            fetching={fetching}
-            onPageChange={(page) => setOffset(page * EARNINGS_PAGE_SIZE)}
-            onPrefetch={(page) => prefetchPage(page * EARNINGS_PAGE_SIZE)}
-          />
-        ) : null}
-      </TablePanel>
-
-      <SalespersonSalesDrawer
-        salesperson={selected}
-        range={range}
-        offset={salesOffset}
-        onOffsetChange={setSalesOffset}
-        onClose={() => setSelected(null)}
-      />
+      {tab === 'summary' ? summaryTable : (
+        <SalesList
+          range={range}
+          search={submittedSearch}
+          filters={salesFilters}
+          offset={ordersOffset}
+          onOffsetChange={setOrdersOffset}
+        />
+      )}
     </div>
   );
 }
@@ -411,158 +439,6 @@ function EarningsTableSkeleton() {
           ))}
         </TableBody>
       </Table>
-    </div>
-  );
-}
-
-function SalespersonSalesDrawer({
-  salesperson,
-  range,
-  offset,
-  onOffsetChange,
-  onClose,
-}: {
-  salesperson: SalespersonEarningRow | null;
-  range: DocumentDateRange;
-  offset: number;
-  onOffsetChange: (offset: number) => void;
-  onClose: () => void;
-}) {
-  const filter = { from: range.from, to: range.to, limit: EARNINGS_SALES_PAGE_SIZE, offset };
-  const salesQuery = useQuery({
-    queryKey: [EARNINGS_QUERY_KEY, 'sales', salesperson?.userId, filter],
-    queryFn: () => api.listSalespersonEarningSales(salesperson!.userId, filter),
-    enabled: salesperson != null,
-    placeholderData: keepPreviousData,
-  });
-  const sales = salesperson && salesQuery.data?.salesperson.userId === salesperson.userId
-    ? salesQuery.data.sales
-    : [];
-  const loading = salesQuery.isPending || (salesQuery.isFetching && sales.length === 0);
-  const error = salesQuery.error instanceof Error ? salesQuery.error.message : '';
-
-  return (
-    <Sheet open={salesperson != null} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <SheetContent side="right" className="flex w-full flex-col overflow-hidden sm:max-w-xl">
-        <SheetHeader className="px-6 pt-7 sm:px-8">
-          <SheetTitle>{salesperson?.name || 'Vendedor'}</SheetTitle>
-          <SheetDescription>Ventas del {documentDateRangeLabel(range)}</SheetDescription>
-        </SheetHeader>
-        {salesperson ? (
-          <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-8 pt-2 sm:px-8">
-            <div className="grid grid-cols-2 gap-4">
-              <Metric label="Comisión" value={formatEarningMoney(salesperson.commission)} hint={`${formatEarningMoney(salesperson.paidCommission)} de ventas pagadas`} />
-              <Metric label="Vendido" value={formatEarningMoney(salesperson.salesTotal)} hint={`${ordersLabel(salesperson.ordersCount)} · ${formatEarningCount(salesperson.unitsSold)} u`} />
-              <Metric label="% de la venta" value={formatCommissionShare(salesperson.commissionShare)} />
-              <Metric
-                label="Sin comisión completa"
-                value={ordersLabel(salesperson.incompleteOrders)}
-                hint={salesperson.incompleteOrders > 0 ? 'Suman de menos.' : undefined}
-                warning={salesperson.incompleteOrders > 0}
-              />
-            </div>
-            {salesperson.percentOrders > 0 ? (
-              <p className="mt-4 text-xs text-muted-foreground">
-                {ordersLabel(salesperson.percentOrders)} sin comisión por producto usan el {formatEarningCount(salesperson.commissionPercent)}% del vendedor.
-              </p>
-            ) : null}
-
-            <p className="mt-8 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Ventas</p>
-            {error ? (
-              <div role="alert" className="mt-3 flex flex-wrap items-center gap-3 text-sm text-destructive">
-                <span>No se pudieron cargar las ventas. {error}</span>
-                <Button type="button" variant="outline" size="sm" onClick={() => void salesQuery.refetch()}>Reintentar</Button>
-              </div>
-            ) : loading ? (
-              <div className="mt-3 space-y-4" aria-busy="true" aria-label="Cargando ventas">
-                {Array.from({ length: 4 }, (_, index) => (
-                  <div key={index} className="space-y-2">
-                    <Skeleton className="h-4 w-2/3" />
-                    <Skeleton className="h-3 w-1/2" />
-                  </div>
-                ))}
-              </div>
-            ) : sales.length === 0 ? (
-              <p className="mt-3 text-sm text-muted-foreground">Sin ventas en este periodo.</p>
-            ) : (
-              <>
-                <div className={cn('mt-2 divide-y divide-border/70', salesQuery.isFetching && 'opacity-70')}>
-                  {sales.map((sale) => <SaleRow key={sale.orderId} sale={sale} />)}
-                </div>
-                {(salesQuery.data?.totalCount ?? 0) > EARNINGS_SALES_PAGE_SIZE ? (
-                  <div className="-mx-3 mt-2">
-                    <DataTablePagination
-                      pageIndex={Math.floor(offset / EARNINGS_SALES_PAGE_SIZE)}
-                      pageSize={EARNINGS_SALES_PAGE_SIZE}
-                      totalCount={salesQuery.data?.totalCount ?? 0}
-                      fetching={salesQuery.isFetching}
-                      onPageChange={(page) => onOffsetChange(page * EARNINGS_SALES_PAGE_SIZE)}
-                    />
-                  </div>
-                ) : null}
-              </>
-            )}
-          </div>
-        ) : null}
-      </SheetContent>
-    </Sheet>
-  );
-}
-
-function SaleRow({ sale }: { sale: SalespersonEarningSale }) {
-  const incomplete = commissionRuleIsIncomplete(sale.commissionRule);
-  return (
-    <article className="py-4">
-      <div className="flex items-start justify-between gap-4">
-        <div className="min-w-0">
-          <p className="text-sm font-medium">{sale.orderNumber}</p>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {formatSaleDate(sale.soldAt)}
-            {sale.customerName ? ` · ${sale.customerName}` : ''}
-            {` · ${earningPaymentLabel(sale.paymentStatus)}`}
-          </p>
-        </div>
-        <div className="shrink-0 text-right tabular-nums">
-          <p className={cn('text-sm font-semibold', incomplete && 'text-amber-700 dark:text-amber-400')}>
-            {formatEarningMoney(sale.commission)}
-          </p>
-          <p className="text-xs text-muted-foreground">de {formatEarningMoney(sale.total)}</p>
-        </div>
-      </div>
-      <p className="mt-2 line-clamp-2 text-xs text-muted-foreground">{saleItemsLabel(sale.items)}</p>
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        <Badge
-          variant={incomplete ? 'destructive' : 'outline'}
-          className={cn('h-5 rounded-md px-1.5 text-[10px] font-semibold', !incomplete && 'text-muted-foreground')}
-        >
-          {commissionRuleLabel(sale.commissionRule)}
-        </Badge>
-        {sale.commissionRule !== 'catalog' ? (
-          <span className="text-xs text-muted-foreground">{commissionRuleHint(sale.commissionRule, sale.linesWithoutCommission)}</span>
-        ) : null}
-      </div>
-    </article>
-  );
-}
-
-function Metric({
-  label,
-  value,
-  hint,
-  warning = false,
-}: {
-  label: string;
-  value: ReactNode;
-  hint?: string;
-  warning?: boolean;
-}) {
-  return (
-    <div className="min-w-0">
-      <p className="text-xs text-muted-foreground">{label}</p>
-      <p className={cn('mt-1 truncate text-lg font-semibold tabular-nums tracking-tight', warning && 'text-amber-700 dark:text-amber-400')}>
-        {value}
-      </p>
-      {hint ? <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p> : null}
     </div>
   );
 }
