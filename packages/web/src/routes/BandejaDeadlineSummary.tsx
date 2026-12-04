@@ -6,16 +6,10 @@ const SUMMARY_URGENCIES = LOGISTICS_URGENCIES.filter((item) => item.value !== 'o
 
 export function BandejaDeadlineSummary({ view, error }: { view: BandejaView; error: boolean }) {
   const unavailable = view.loading || error;
-  const total = SUMMARY_URGENCIES.reduce((sum, item) => sum + view.counts.urgency[item.value], 0);
 
   return (
     <section aria-label="Resumen de plazos" aria-busy={view.fetching} className="space-y-2.5">
-      <div className="hidden flex-wrap items-baseline justify-between gap-x-3 gap-y-1 sm:flex">
-        <h2 className="text-sm font-semibold">Prioridad de entrega</h2>
-        <p className="text-xs text-muted-foreground">
-          {error ? 'No se pudo cargar el resumen' : view.loading ? 'Cargando plazos…' : <><span className="font-medium tabular-nums text-foreground">{total.toLocaleString('es-PE')}</span> sin enviar<span className="hidden sm:inline"> · por preparar y listos</span></>}
-        </p>
-      </div>
+      {error && <p className="hidden text-xs text-muted-foreground sm:block">No se pudo cargar el resumen</p>}
       <dl className="grid grid-cols-3 gap-1 py-2 sm:gap-0 sm:overflow-hidden sm:rounded-xl sm:border sm:border-border sm:bg-muted/20 sm:py-0">
         {SUMMARY_URGENCIES.map((urgency, index) => (
           <div key={urgency.value} className={cn(
