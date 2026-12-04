@@ -117,6 +117,22 @@ function stagePanelKey(stage: LogisticsStage, fetching: boolean, orders: Logisti
   return stage;
 }
 
+/**
+ * Marca la barra de acciones con `data-stuck` solo cuando ya está pegada arriba,
+ * para mostrar el difuminado inferior únicamente mientras los pedidos pasan por debajo.
+ * Observa un centinela de 1px justo encima de la barra dentro del `<main>` que hace scroll.
+ */
+function watchActionBarStuck(sentinel: HTMLDivElement | null) {
+  const bar = sentinel?.nextElementSibling;
+  if (!sentinel || !(bar instanceof HTMLElement) || typeof IntersectionObserver === 'undefined') return;
+  const observer = new IntersectionObserver(([entry]) => {
+    const rootTop = entry.rootBounds?.top ?? 0;
+    bar.toggleAttribute('data-stuck', !entry.isIntersecting && entry.boundingClientRect.top < rootTop);
+  }, { root: sentinel.closest('main'), threshold: [0, 1] });
+  observer.observe(sentinel);
+  return () => observer.disconnect();
+}
+
 export function BandejaOperativa({ view, error, busy, layout = '1', resetKey }: {
   view: BandejaView; error: boolean; busy: boolean; layout?: OperationalLayout; resetKey?: string;
 }) {
@@ -264,16 +280,16 @@ export function BandejaOperativa({ view, error, busy, layout = '1', resetKey }: 
   return (
     <div className="min-w-0 pb-24">
       <div className="space-y-2 sm:space-y-4">
+      <div className={cn('grid w-full gap-1 sm:flex sm:flex-wrap', visibleLogisticsChannels(view.channels).length === 4 ? 'grid-cols-4' : 'grid-cols-3')} aria-label="Filtrar por canal">
+        {visibleLogisticsChannels(view.channels).map((channel) => <Button key={channel.value} size="sm" className={cn('h-11 min-w-0 flex-row gap-1.5 rounded-lg px-1 text-xs sm:h-8 sm:flex-row sm:gap-1 sm:rounded-md sm:px-3 sm:text-sm', view.channelCode === channel.value && 'bg-primary/8 text-primary sm:bg-secondary sm:text-secondary-foreground')} variant={view.channelCode === channel.value ? 'secondary' : 'ghost'} aria-pressed={view.channelCode === channel.value} onClick={() => view.setChannelCode(channel.value)}>
+          {channel.value === 'all' ? <Layers3 aria-hidden="true" className="size-4 sm:hidden" /> : <ChannelMark code={channel.value} className="size-4" />}
+          {channel.label}
+        </Button>)}
+      </div>
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-0 flex-1 sm:w-56 sm:flex-none">
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input aria-label="Buscar pedido o producto" placeholder="Pedido o producto" className="h-11 pl-9 sm:h-9" value={view.searchInput} onChange={(event) => view.setSearchInput(event.target.value)} />
-        </div>
-        <div className={cn('order-last grid w-full gap-1 sm:order-none sm:flex sm:w-auto sm:flex-wrap', visibleLogisticsChannels(view.channels).length === 4 ? 'grid-cols-4' : 'grid-cols-3')} aria-label="Filtrar por canal">
-          {visibleLogisticsChannels(view.channels).map((channel) => <Button key={channel.value} size="sm" className={cn('h-11 min-w-0 flex-row gap-1.5 rounded-lg px-1 text-xs sm:h-8 sm:flex-row sm:gap-1 sm:rounded-md sm:px-3 sm:text-sm', view.channelCode === channel.value && 'bg-primary/8 text-primary sm:bg-secondary sm:text-secondary-foreground')} variant={view.channelCode === channel.value ? 'secondary' : 'ghost'} aria-pressed={view.channelCode === channel.value} onClick={() => view.setChannelCode(channel.value)}>
-            {channel.value === 'all' ? <Layers3 aria-hidden="true" className="size-4 sm:hidden" /> : <ChannelMark code={channel.value} className="size-4" />}
-            {channel.label}
-          </Button>)}
         </div>
         <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
           <span className="hidden text-xs text-muted-foreground xl:inline">{view.updatedAt ? `Actualizado ${logisticsUpdatedClock(view.updatedAt)}` : ''}</span>
@@ -319,16 +335,16 @@ export function BandejaOperativa({ view, error, busy, layout = '1', resetKey }: 
         Se pega bajo el header y tapa el padding de main (`p-4 md:p-6 lg:p-8`)
         para que los pedidos no se vean detrás al hacer scroll.
       */}
+      <div aria-hidden="true" ref={watchActionBarStuck} className="mt-4 h-px" />
       <div
         data-bandeja-action-bar
-        className={cn(!view.orders.length && 'hidden sm:block', "relative isolate sticky top-[-1rem] z-30 -mx-4 mt-4 bg-background px-4 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-4 before:bg-background md:top-[-1.5rem] md:-mx-6 md:px-6 lg:top-[-2rem] lg:-mx-8 lg:px-8")}
+        className={cn(!view.orders.length && 'hidden sm:block', "relative isolate sticky top-[-1rem] z-30 -mx-4 -mt-px bg-background px-4 before:pointer-events-none after:pointer-events-none after:absolute after:inset-x-0 after:top-full after:h-6 after:bg-gradient-to-b after:from-background after:via-background/70 after:to-transparent after:opacity-0 after:transition-opacity after:duration-150 data-[stuck]:after:opacity-100 before:absolute before:inset-x-0 before:bottom-full before:h-4 before:bg-background md:top-[-1.5rem] md:-mx-6 md:px-6 lg:top-[-2rem] lg:-mx-8 lg:px-8")}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 py-1 sm:border-y sm:px-3 sm:py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 py-1 sm:px-3 sm:py-2">
         <div className="flex min-h-9 items-center gap-3">
           {view.stage !== 'shipped' && layout !== '4' && !isChecklist && <span className="hidden sm:inline-flex"><SelectionBox checked={allSelected} mixed={selectedOrders.length > 0 && !allSelected} disabled={locked || !eligible.length || (isPending && !view.canDispatch)} label="Seleccionar todos los pedidos disponibles del filtro" onChange={() => setSelected(allSelected ? new Set() : new Set(eligible.map((order) => order.id)))} /></span>}
           <div>
             <p className="text-sm font-semibold">{selectedOrders.length ? `${selectedOrders.length} seleccionados` : `${view.totalCount} ${view.totalCount === 1 ? 'pedido' : 'pedidos'}`}</p>
-            <p className="hidden text-xs text-muted-foreground sm:block">{isPending ? layout === '4' ? 'Revisa, empaca y marca listo o entregado.' : 'Prepara y marca listo o entregado.' : isReady ? 'Imprime marketplaces o marca entregados los propios.' : 'Pedidos enviados.'}</p>
           </div>
           {selectedOrders.length > 0 && <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>Quitar selección</Button>}
         </div>
