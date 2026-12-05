@@ -325,3 +325,26 @@ test('PUT de tienda sin fecha prometida: se deriva de la regla y respeta la ya g
   });
   assert.equal(kept.promisedShippingAt, '2026-12-10T17:00:00.000Z');
 });
+
+test('PUT: un enlace de mapa o coordenadas en line2 se guarda entero como ubicación, no en la dirección', () => {
+  const mapLink = `https://www.google.com/maps/place/MARTHA+PATRICIA/@-12.1075875,-76.9441454,17z/data=${'!3m1!4b1'.repeat(60)}`;
+  assert.ok(mapLink.length > 300);
+  const withLink = sampleOrder({
+    fulfillment: { type: 'delivery', zone: 'lima', address: { recipient: 'Ana', line1: 'Calle 2 nro 139', line2: mapLink, district: 'La Molina', department: 'lima-metropolitana' } },
+  });
+  const { value } = validateStoreOrderPayload(withLink, 'order_loc');
+  assert.equal(value.fulfillment.address.line2, null);
+  assert.equal(value.fulfillment.address.location, mapLink);
+  const ingest = mapStoreOrderToIngest(value, { account: { id: 1, companyId: 1, settings: {} }, existing: null });
+  assert.equal(ingest.shipping.address, 'Calle 2 nro 139');
+  assert.equal(ingest.shipping.location, mapLink);
+
+  const coordinates = validateStoreOrderPayload(sampleOrder({
+    fulfillment: { type: 'delivery', zone: 'lima', address: { line1: 'Mz. M lote 28', line2: '-12.0464, -77.0428' } },
+  }), 'order_coords').value;
+  assert.equal(coordinates.fulfillment.address.location, '-12.0464, -77.0428');
+
+  const apartment = validateStoreOrderPayload(sampleOrder(), 'order_dpto').value;
+  assert.equal(apartment.fulfillment.address.line2, 'Dpto 4');
+  assert.equal(apartment.fulfillment.address.location, null);
+});

@@ -17,15 +17,18 @@ import {
   Clock3,
   Copy,
   Eye,
+  ExternalLink,
   FileText,
   Hash,
   IdCard,
   ImagePlus,
   LayoutList,
   Loader2,
+  Mail,
   MapPin,
   MessageCircle,
   MoreHorizontal,
+  Navigation,
   Package,
   PackageCheck,
   Pencil,
@@ -244,6 +247,7 @@ type ManagedOrder = {
     documentNumber?: string;
     documentType?: string;
     phone?: string;
+    email?: string;
     legalName?: string;
     address?: string;
   };
@@ -258,6 +262,7 @@ type ManagedOrder = {
     province?: string;
     department?: string;
     reference?: string;
+    location?: string;
     lat?: number;
     lng?: number;
     districtAmount?: number;
@@ -704,8 +709,66 @@ function customerDocumentLabel(customer?: ManagedOrder['customer']) {
   return [type, number].filter(Boolean).join(' ');
 }
 
+/** "lima-metropolitana" (slug de la tienda) → "Lima Metropolitana". */
+function placeLabel(value?: string) {
+  const text = String(value || '').trim();
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(text)) return text;
+  return text.split('-').map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
+}
+
 function shippingLocality(shipping?: ManagedOrder['shipping']) {
-  return [shipping?.district || shipping?.city, shipping?.region].filter(Boolean).join(' · ');
+  return [shipping?.district || shipping?.city, shipping?.region].filter(Boolean).map((value) => placeLabel(value)).join(' · ');
+}
+
+const MAP_URL_PATTERN = /https?:\/\/\S+/gi;
+const COORDINATES_PATTERN = /^-?\d{1,2}(?:\.\d+)?\s*,\s*-?\d{1,3}(?:\.\d+)?$/;
+
+/**
+ * Dirección legible y ubicación (enlace de mapa o coordenadas) por separado.
+ * Los pedidos de tienda ya guardados traen el enlace pegado a la dirección.
+ */
+function shippingAddressParts(shipping?: ManagedOrder['shipping']) {
+  const full = shippingAddress(shipping);
+  let location = String(shipping?.location || '').trim();
+  const links = full.match(MAP_URL_PATTERN) || [];
+  if (!location && links[0]) location = links[0];
+  const text = full
+    .replace(MAP_URL_PATTERN, '')
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part && part !== location)
+    .join(', ');
+  return { text, location };
+}
+
+function locationHref(location: string) {
+  if (/^https?:\/\//i.test(location)) return location;
+  if (COORDINATES_PATTERN.test(location)) return `https://www.google.com/maps?q=${encodeURIComponent(location.replace(/\s+/g, ''))}`;
+  return '';
+}
+
+function ShippingAddressRows({ shipping }: { shipping?: ManagedOrder['shipping'] }) {
+  const { text, location } = shippingAddressParts(shipping);
+  const locality = shippingLocality(shipping);
+  const href = location ? locationHref(location) : '';
+  return (
+    <>
+      <PropertyRow icon={<MapPin />} label="Dirección" align="start">
+        {text || <EmptyValue>Sin dirección</EmptyValue>}
+        {locality ? <span className="block text-xs text-muted-foreground">{locality}</span> : null}
+      </PropertyRow>
+      {location && (
+        <PropertyRow icon={<Navigation />} label="Ubicación">
+          {href ? (
+            <a href={href} target="_blank" rel="noreferrer" className="inline-flex max-w-full items-center gap-1 font-medium text-primary hover:underline">
+              <span className="truncate">{COORDINATES_PATTERN.test(location) ? location : 'Abrir en Google Maps'}</span>
+              <ExternalLink className="size-3.5 shrink-0" />
+            </a>
+          ) : location}
+        </PropertyRow>
+      )}
+    </>
+  );
 }
 
 function hasShippingDetails(order: ManagedOrder) {
@@ -1958,6 +2021,9 @@ export default function PedidosMulticanal() {
                           saving={detailSaving.includes('customerPhone')}
                           onSave={(value) => void saveSaleField('customerPhone', { customerPhone: value })}
                         />
+                        {!draft && detail.customer?.email ? (
+                          <PropertyRow icon={<Mail />} label="Correo"><CopyableValue value={detail.customer.email} className="font-sans text-sm" /></PropertyRow>
+                        ) : null}
                       </PropertySection>
                     )}
 
@@ -2039,17 +2105,11 @@ export default function PedidosMulticanal() {
                           {detail.customer?.name || <EmptyValue>Sin nombre</EmptyValue>}
                           {detail.customer?.documentNumber ? <span className="text-muted-foreground tabular-nums"> · DNI {detail.customer.documentNumber}</span> : null}
                         </PropertyRow>
-                        <PropertyRow icon={<MapPin />} label="Dirección" align="start">
-                          {shippingAddress(detail.shipping) || <EmptyValue>Sin dirección</EmptyValue>}
-                          {shippingLocality(detail.shipping) ? <span className="block text-xs text-muted-foreground">{shippingLocality(detail.shipping)}</span> : null}
-                        </PropertyRow>
+                        <ShippingAddressRows shipping={detail.shipping} />
                       </PropertySection>
                     ) : detail.channelCode !== 'ripley' && hasShippingDetails(detail) ? (
                       <PropertySection title="Envío">
-                        <PropertyRow icon={<MapPin />} label="Dirección" align="start">
-                          {shippingAddress(detail.shipping) || <EmptyValue>Sin dirección</EmptyValue>}
-                          {shippingLocality(detail.shipping) ? <span className="block text-xs text-muted-foreground">{shippingLocality(detail.shipping)}</span> : null}
-                        </PropertyRow>
+                        <ShippingAddressRows shipping={detail.shipping} />
                         {detail.shipping?.reference && <PropertyRow icon={<StickyNote />} label="Referencia">{detail.shipping.reference}</PropertyRow>}
                         <PropertyRow icon={<Signpost />} label="Transportista">{deliveryShowsAsTag(deliveryLabel(detail)) ? deliveryLabel(detail) : <EmptyValue />}</PropertyRow>
                         {detail.shipping?.trackingCode && <PropertyRow icon={<Hash />} label="Seguimiento"><CopyableValue value={detail.shipping.trackingCode} /></PropertyRow>}
