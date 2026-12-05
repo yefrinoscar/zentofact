@@ -12,6 +12,7 @@ import { isRipleySyncEnabled } from './system-config.js';
 import { providerFetch } from './provider-request.js';
 import { ripleyApiUrl } from './ripley-api-url.js';
 import { STORE_BRAND_SQL, isStoreBrandCode } from './store-brand.js';
+import { suggestStoreCourier } from './shipping-courier.js';
 
 const STAGES = new Set(['pending', 'ready', 'shipped']);
 const CHANNELS = new Set(['falabella', 'ripley', 'mercado_libre', 'manual']);
@@ -132,6 +133,7 @@ function normalizeItem(row) {
     description: row.description || row.product_name || 'Producto',
     quantity: Number(row.quantity) || 1,
     imageUrl: itemImage(row),
+    shippingType: row.shipping_type || null,
   };
 }
 
@@ -222,6 +224,13 @@ function normalizeInboxOrder(row) {
     hasRipleySvcCredentials: row.has_ripley_svc_credentials === true,
     labelPrints: Array.isArray(row.label_prints) ? row.label_prints : [],
     labelPrint: normalizeLabelPrint(row),
+    courierSuggestion: row.channel_code === 'external'
+      ? suggestStoreCourier({
+        shipping: row.shipping || {},
+        items,
+        couriers: row.account_settings?.shippingCouriers,
+      })
+      : null,
   };
 }
 
@@ -357,6 +366,7 @@ const ITEMS_SQL = `coalesce((
     ),
     'description', oi.description,
     'product_name', p.name,
+    'shipping_type', coalesce(p.shipping_type, psku_exact.shipping_type, psku_alias.shipping_type),
     'quantity', oi.quantity,
     'image_url', coalesce(
       nullif(p.image_url, ''),
@@ -378,7 +388,7 @@ const ITEMS_SQL = `coalesce((
   left join lateral (
     -- Las tiendas web (limbo.pe) a veces mandan el código anterior del
     -- producto; el catálogo guarda esos alias en attributes.excel_codes.
-    select alias.main_sku, alias.image_url
+    select alias.main_sku, alias.image_url, alias.shipping_type
     from products alias
     where oi.product_id is null
       and psku_exact.id is null
@@ -477,6 +487,7 @@ export async function listLogisticsInbox(filtersInput = {}, db, options = {}) {
        o.created_at, o.updated_at, o.first_seen_at,
        ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name,
        a.display_name as channel_account_name,
+       a.settings as account_settings,
        ${STORE_BRAND_SQL} as store_brand,
        coalesce(nullif(c.nombre_comercial, ''), nullif(c.nombre, ''), c.razon_social, 'Tienda') as company_name,
        nullif(trim(c.direccion), '') as warehouse_address,
@@ -646,6 +657,7 @@ async function loadPrintOrders(orderIds, db) {
        o.created_at, o.updated_at, o.first_seen_at,
        ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name,
        a.display_name as channel_account_name,
+       a.settings as account_settings,
        ${STORE_BRAND_SQL} as store_brand,
        coalesce(nullif(c.nombre_comercial, ''), nullif(c.nombre, ''), c.razon_social, 'Tienda') as company_name,
        nullif(trim(c.direccion), '') as warehouse_address,

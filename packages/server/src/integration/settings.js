@@ -1,5 +1,6 @@
 import { stableHash } from './crypto.js';
 import { ANONYMOUS_BOLETA_MAX } from './fiscal-id.js';
+import { storeShippingCouriers } from '../shipping-courier.js';
 
 // Política de la cuenta de tienda (order_channel_accounts.settings).
 export const DEFAULT_STORE_SETTINGS = Object.freeze({
@@ -39,6 +40,8 @@ export function storeSettings(account) {
     creditNoteOnCancel: CREDIT_NOTE_POLICIES.includes(raw.creditNoteOnCancel) ? raw.creditNoteOnCancel : 'auto',
     boletaIdRequired: raw.boletaIdRequired === true,
     shipByBusinessDays: shipByBusinessDays(raw.shipByBusinessDays),
+    // Courier con el que la tienda cumple cada destino (ver shipping-courier.js).
+    shippingCouriers: storeShippingCouriers(raw.shippingCouriers),
     series: {
       boleta: String(raw.series?.boleta || 'B001').toUpperCase(),
       factura: String(raw.series?.factura || 'F001').toUpperCase(),

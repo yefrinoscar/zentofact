@@ -54,6 +54,7 @@ export function mapProduct(row) {
     wholesalePrice: row.wholesale_price == null ? null : Number(row.wholesale_price),
     commissionAmount: row.commission_amount == null ? null : Number(row.commission_amount),
     profitOwner: row.profit_owner || null,
+    shippingType: row.shipping_type || null,
     unit: row.unit,
     quantityOnHand: row.quantity_on_hand == null ? 0 : Number(row.quantity_on_hand),
     quantityReserved: row.quantity_reserved == null ? 0 : Number(row.quantity_reserved),

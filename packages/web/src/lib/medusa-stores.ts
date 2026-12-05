@@ -1,3 +1,5 @@
+import type { StoreShippingCouriers } from './product-shipping';
+
 // Tiendas Medusa (Empresas → Canales): tipos del API y textos de la sección.
 
 export type IssuanceMode = 'on_request' | 'always';
@@ -35,6 +37,7 @@ export type MedusaStore = {
   endpoint: { active: boolean; disabledReason: string | null } | null;
   issuanceMode: IssuanceMode;
   creditNoteOnCancel: CreditNotePolicy;
+  shippingCouriers?: StoreShippingCouriers;
   stockSync: StockSyncMode;
   stockLocationId: string | null;
   stockLocationName: string | null;
@@ -64,6 +67,7 @@ export type MedusaConnectInput = {
 
 export type MedusaStorePatch = {
   issuanceMode?: IssuanceMode;
+  shippingCouriers?: StoreShippingCouriers;
   creditNoteOnCancel?: CreditNotePolicy;
   stockSync?: StockSyncMode;
   stockLocationId?: string | null;

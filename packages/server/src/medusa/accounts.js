@@ -16,6 +16,7 @@ import {
 import { UrlGuardError, validateBackendUrl } from '../integration/url-guard.js';
 import { isMedusaSyncEnabled } from '../system-config.js';
 import { createMedusaClient, MedusaApiError } from './client.js';
+import { parseStoreShippingCouriers } from '../shipping-courier.js';
 
 export const MEDUSA_SOURCE = 'medusa';
 export const STOCK_SYNC_MODES = ['paused', 'on'];
@@ -219,6 +220,7 @@ async function describeStore(db, account) {
     endpoint: endpoint ? { active: endpoint.active, disabledReason: endpoint.disabled_reason } : null,
     issuanceMode: settings.issuanceMode,
     creditNoteOnCancel: settings.creditNoteOnCancel,
+    shippingCouriers: settings.shippingCouriers,
     stockSync: settings.stockSync,
     stockLocationId: settings.stockLocationId,
     stockLocationName: settings.stockLocationName,
@@ -472,6 +474,13 @@ export async function updateMedusaStore(pool, companyIdValue, accountId, patch =
     if (patch.creditNoteOnCancel !== undefined) {
       if (!CREDIT_NOTE_POLICIES.includes(patch.creditNoteOnCancel)) throw new MedusaStoreError('Política de nota de crédito inválida.');
       settings.creditNoteOnCancel = patch.creditNoteOnCancel;
+    }
+    if (patch.shippingCouriers !== undefined) {
+      try {
+        settings.shippingCouriers = parseStoreShippingCouriers(patch.shippingCouriers);
+      } catch (error) {
+        throw new MedusaStoreError(error.message);
+      }
     }
     if (patch.stockLocationId !== undefined) {
       const location = pickLocation(probe, patch.stockLocationId);

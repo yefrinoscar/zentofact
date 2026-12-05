@@ -34,6 +34,7 @@ import {
   ShieldAlert,
   Store,
   Tag,
+  Truck,
   UserRound,
   Wallet,
   X,
@@ -41,6 +42,7 @@ import {
 import api from '../lib/api';
 import type { ListingSizeMismatch } from '../lib/apiHttp';
 import { cn } from '../lib/cn';
+import { PRODUCT_SHIPPING_TYPES, productShippingTypeLabel, type ProductShippingType } from '../lib/product-shipping';
 import { sellerShortName } from '../lib/seller-name';
 import { sellerPublicationRowBorderClass } from '../lib/seller-publication-row';
 import {
@@ -137,6 +139,7 @@ type Product = {
   wholesalePrice?: number | null;
   commissionAmount?: number | null;
   profitOwner?: string | null;
+  shippingType?: ProductShippingType | null;
   sellerPriceMin?: number | null;
   sellerPriceMax?: number | null;
   sellerStockTotal?: number;
@@ -543,8 +546,8 @@ function usableBrand(value?: string | null) {
   return /^(?:generic|gen[eé]rico)$/i.test(brand) ? '' : brand;
 }
 
-type ProductEditableField = 'commissionAmount' | 'description' | 'profitOwner' | 'referencePrice' | 'wholesalePrice' | 'name';
-type ProductFieldPatch = Partial<Pick<Product, 'commissionAmount' | 'description' | 'profitOwner' | 'referencePrice' | 'wholesalePrice' | 'name'>>;
+type ProductEditableField = 'commissionAmount' | 'description' | 'profitOwner' | 'referencePrice' | 'wholesalePrice' | 'name' | 'shippingType';
+type ProductFieldPatch = Partial<Pick<Product, 'commissionAmount' | 'description' | 'profitOwner' | 'referencePrice' | 'wholesalePrice' | 'name' | 'shippingType'>>;
 
 type UpdateProductFieldVariables = {
   id: number;
@@ -1322,6 +1325,17 @@ export default function Productos() {
     });
   }, [selectedId, selectedProduct, updateProductField]);
 
+  const saveShippingType = useCallback((raw: string) => {
+    if (!selectedId || !selectedProduct) return;
+    const next = (raw === 'courier' || raw === 'express' ? raw : null) as ProductShippingType | null;
+    if (next === (selectedProduct.shippingType || null)) return;
+    updateProductField.mutate({
+      id: selectedId,
+      patch: { shippingType: next },
+      optimistic: { field: 'shippingType', patch: { shippingType: next } },
+    });
+  }, [selectedId, selectedProduct, updateProductField]);
+
   const savePrice = useCallback((raw: string) => {
     if (!selectedId || !selectedProduct) return;
     const trimmed = raw.trim();
@@ -1506,6 +1520,7 @@ export default function Productos() {
         fieldError={fieldError}
         onSaveCommission={saveCommission}
         onSaveProfitOwner={saveProfitOwner}
+        onSaveShippingType={saveShippingType}
         onSavePrice={savePrice}
         onSaveWholesalePrice={saveWholesalePrice}
         onSaveName={saveName}
@@ -2147,7 +2162,7 @@ function ProductDrawer({
   returnIncidentBusyId, onSetReturnIncident, onClearReturnIncident,
   salesRange, onSalesRangeChange, hasPreviousProduct, hasNextProduct, productPosition, totalProducts, productNavigationBusy,
   onPreviousProduct, onNextProduct, onClose, holdOpen = false, onOpenImage, onAdjust, onEditImage, onPublish, onAssociate, onTogglePublication,
-  onDisassociate, onEditSellerStock, publicationBusyListingId, publicationActionError, publicationActionMessage, profitOwners, savingField, savedField, fieldError, onSaveCommission, onSaveProfitOwner, onSavePrice, onSaveWholesalePrice, onSaveName,
+  onDisassociate, onEditSellerStock, publicationBusyListingId, publicationActionError, publicationActionMessage, profitOwners, savingField, savedField, fieldError, onSaveCommission, onSaveProfitOwner, onSaveShippingType, onSavePrice, onSaveWholesalePrice, onSaveName,
   onSaveDescription,
 }: {
   open: boolean;
@@ -2192,6 +2207,7 @@ function ProductDrawer({
   fieldError: string;
   onSaveCommission: (value: string) => void;
   onSaveProfitOwner: (value: string) => void;
+  onSaveShippingType: (value: string) => void;
   onSavePrice: (value: string) => void;
   onSaveWholesalePrice: (value: string) => void;
   onSaveName: (value: string) => void;
@@ -2337,6 +2353,7 @@ function ProductDrawer({
               onAdjust={onAdjust}
               onSaveCommission={onSaveCommission}
               onSaveProfitOwner={onSaveProfitOwner}
+              onSaveShippingType={onSaveShippingType}
               onSaveDescription={onSaveDescription}
             />
             {fieldError ? <p className="mt-4 flex items-center gap-2 text-xs text-destructive" role="alert"><AlertTriangle className="size-3.5" />{fieldError}</p> : null}
@@ -2822,6 +2839,7 @@ function ProductProperties({
   onAdjust,
   onSaveCommission,
   onSaveProfitOwner,
+  onSaveShippingType,
   onSaveDescription,
 }: {
   product: Product;
@@ -2832,6 +2850,7 @@ function ProductProperties({
   onAdjust: () => void;
   onSaveCommission: (value: string) => void;
   onSaveProfitOwner: (value: string) => void;
+  onSaveShippingType: (value: string) => void;
   onSaveDescription: (value: string) => void;
 }) {
   const description = String(product.description || '').trim();
@@ -2915,6 +2934,31 @@ function ProductProperties({
             onSave={onSaveProfitOwner}
           />
           <ProfitOwnerOptions owners={profitOwners} id="profit-owner-inline-options" />
+          <OverviewRow icon={<Truck />} label="Envío">
+            <Select
+              value={product.shippingType || 'none'}
+              disabled={savingField === 'shippingType'}
+              onValueChange={(value) => onSaveShippingType(value === 'none' ? '' : value)}
+            >
+              <SelectTrigger
+                aria-label="Tipo de envío"
+                className="-ml-3 h-8 w-auto gap-1.5 border-transparent bg-transparent px-3 shadow-none hover:bg-muted data-[placeholder]:text-muted-foreground"
+              >
+                <SelectValue>{productShippingTypeLabel(product.shippingType) || 'Se elige al despachar'}</SelectValue>
+              </SelectTrigger>
+              <SelectContent align="start" className="w-80">
+                <SelectItem value="none">Se elige al despachar</SelectItem>
+                {PRODUCT_SHIPPING_TYPES.map((type) => (
+                  <SelectItem key={type.value} value={type.value}>
+                    <span className="flex flex-col">
+                      <span>{type.label}</span>
+                      <span className="text-xs text-muted-foreground">{type.hint}</span>
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </OverviewRow>
           <OverviewRow icon={<Tag />} label="Marca">
             <span className="text-sm">{usableBrand(product.brand) || 'Sin marca'}</span>
           </OverviewRow>

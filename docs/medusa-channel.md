@@ -34,6 +34,7 @@ En la fila de cada tienda:
 
 - **Emisión de comprobantes**: a pedido (el operador emite desde Pedidos) o siempre (al recibir un pedido pagado).
 - **Nota de crédito automática**: si la tienda cancela un pedido con comprobante aceptado, Zentofact emite la nota de crédito 01. Apagado, la emite el operador.
+- **Envío**: courier de la tienda para los productos Courier en Lima y para provincia. Los productos Express salen con nuestra movilidad en Lima. Con el Tipo de envío del producto, la Bandeja sugiere el transportista al marcar Enviado; el operador puede cambiarlo. Un pedido que mezcla productos Courier y Express no trae sugerencia.
 - **Enviar stock**: espejo del stock de Zentofact hacia el almacén elegido. Conviene activarlo después de revisar **Comparar stock**.
 - **Comparar stock**: diferencias entre la tienda y lo que Zentofact enviaría, sin escribir nada.
 - **Probar**: vuelve a validar la clave y refresca el nombre y las capacidades.
