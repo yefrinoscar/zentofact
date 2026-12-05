@@ -922,6 +922,25 @@ function CopyIconButton({ value, label }: { value: string; label: string }) {
   );
 }
 
+/** Botón "Compartir" del panel: copia el enlace que abre este pedido. */
+function ShareOrderLinkButton({ orderId }: { orderId: number }) {
+  const { copied, copy } = useCopied();
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className="h-8 gap-1.5 px-2 text-muted-foreground"
+      title="Copiar enlace del pedido"
+      aria-label={copied ? 'Enlace copiado' : 'Compartir: copiar enlace del pedido'}
+      onClick={() => void copy(orderDeepLink(orderId))}
+    >
+      {copied ? <Check className="size-4 text-emerald-600" /> : <Link2 className="size-4" />}
+      <span className="hidden sm:inline" role="status">{copied ? 'Enlace copiado' : 'Compartir'}</span>
+    </Button>
+  );
+}
+
 function CopyableValue({ value, className }: { value: string; className?: string }) {
   const { copied, copy } = useCopied();
   return (
@@ -1876,7 +1895,8 @@ export default function PedidosMulticanal() {
                   {detailSaving.length ? <span className="ml-1 inline-flex items-center gap-1.5" role="status"><Loader2 className="size-3 animate-spin motion-reduce:animate-none" /> Guardando</span> : null}
                   {!detailSaving.length && detailSaved ? <span className="ml-1 inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400" role="status"><CheckCircle2 className="size-3" /> Guardado</span> : null}
                 </div>
-                <div className="flex items-center">
+                <div className="flex items-center gap-0.5">
+                  <ShareOrderLinkButton orderId={detail.id} />
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button type="button" variant="ghost" size="icon-sm" className="size-8 text-muted-foreground" aria-label="Más acciones" title="Más acciones">
