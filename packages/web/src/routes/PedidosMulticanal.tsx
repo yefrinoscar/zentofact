@@ -23,6 +23,7 @@ import {
   IdCard,
   ImagePlus,
   LayoutList,
+  Link2,
   Loader2,
   Mail,
   MapPin,
@@ -875,6 +876,27 @@ function activityGroups(events: OrderEvent[], today = todayInLima()): TimelineGr
   return groups;
 }
 
+/** Parámetro de la URL que abre un pedido: `#/orders?pedido=123` (id) o `?pedido=L-BA7BSD` (número). */
+const ORDER_LINK_PARAM = 'pedido';
+
+function orderRefFromSearch(search: string) {
+  return String(new URLSearchParams(search).get(ORDER_LINK_PARAM) || '').trim().slice(0, 120);
+}
+
+/** Id interno del pedido; un número de pedido se busca por coincidencia exacta. */
+async function resolveLinkedOrderId(ref: string): Promise<number | null> {
+  if (/^\d+$/.test(ref)) return Number(ref) || null;
+  const result = await api.listManagedOrders({ search: ref, limit: 10 });
+  const match = managedOrderListRows<ManagedOrder>(result?.orders)
+    .find((order) => String(order.externalOrderNumber || '').toLowerCase() === ref.toLowerCase());
+  return match?.id ?? null;
+}
+
+/** Enlace absoluto que abre el pedido directamente en su panel. */
+export function orderDeepLink(orderId: number) {
+  return `${window.location.origin}${window.location.pathname}#/orders?${ORDER_LINK_PARAM}=${orderId}`;
+}
+
 function useCopied() {
   const [copied, setCopied] = useState(false);
   const copy = async (value: string) => {
@@ -1170,7 +1192,20 @@ export default function PedidosMulticanal() {
     }
   }, []);
 
-  const openDetail = useCallback(async (order: ManagedOrder, tab = 'products') => {
+  const openedOrderId = useRef<number | null>(null);
+
+  /** Refleja el pedido abierto en la URL para que el enlace se pueda compartir. */
+  const syncOrderParam = useCallback((orderId: number | null) => {
+    openedOrderId.current = orderId;
+    const params = new URLSearchParams(window.location.hash.split('?')[1] || '');
+    if (orderId) params.set(ORDER_LINK_PARAM, String(orderId));
+    else params.delete(ORDER_LINK_PARAM);
+    const search = params.toString();
+    navigate({ pathname: '/orders', search: search ? `?${search}` : '' }, { replace: true });
+  }, [navigate]);
+
+  const openDetail = useCallback(async (order: Pick<ManagedOrder, 'id'> & Partial<ManagedOrder>, tab = 'products') => {
+    syncOrderParam(order.id);
     setDetailTab(tab);
     setDetailOpen(true);
     setDetail(null);
@@ -1179,24 +1214,53 @@ export default function PedidosMulticanal() {
     setDetailError('');
     setDetailSaved(false);
     setDocumentTypeDraft(null);
-    const useRipleySandbox = order.channelCode === 'ripley'
-      && companies.find((company) => company.id === order.companyId)?.hasRipleySvcCredentials !== true;
+    const useRipleySandbox = (row: Partial<ManagedOrder>) => companies
+      .find((company) => company.id === row.companyId)?.hasRipleySvcCredentials !== true;
     setDetailLoading(true);
     try {
-      const [loadedDetail, logistics] = await Promise.all([
-        api.getManagedOrder(order.id),
-        order.channelCode === 'ripley'
-          ? loadRipleyLogistics(order, useRipleySandbox)
-          : Promise.resolve(null),
-      ]);
+      // Desde un enlace solo se conoce el id: el canal sale del detalle.
+      const [loadedDetail, logistics] = order.channelCode
+        ? await Promise.all([
+          api.getManagedOrder(order.id),
+          order.channelCode === 'ripley'
+            ? loadRipleyLogistics(order as ManagedOrder, useRipleySandbox(order))
+            : Promise.resolve(null),
+        ])
+        : await api.getManagedOrder(order.id).then(async (loaded: ManagedOrder) => [
+          loaded,
+          loaded.channelCode === 'ripley' ? await loadRipleyLogistics(loaded, useRipleySandbox(loaded)) : null,
+        ] as const);
       setDetail(loadedDetail);
       if (logistics) setRipleyLogistics(logistics);
     } catch (error: any) {
       setDetailOpen(false);
+      syncOrderParam(null);
     } finally {
       setDetailLoading(false);
     }
-  }, [companies, loadRipleyLogistics]);
+  }, [companies, loadRipleyLogistics, syncOrderParam]);
+
+  const closeDetail = useCallback(() => {
+    setDetailOpen(false);
+    syncOrderParam(null);
+  }, [syncOrderParam]);
+
+  // Enlace directo (`#/orders?pedido=123` o `?pedido=L-BA7BSD`): abre el panel del pedido al llegar.
+  const linkedOrderRef = orderRefFromSearch(location.search);
+  // Espera a las empresas: deciden si la logística Ripley usa credenciales reales.
+  const companiesReady = !companiesQuery.isPending;
+  useEffect(() => {
+    if (!linkedOrderRef || !companiesReady || String(openedOrderId.current) === linkedOrderRef) return;
+    let cancelled = false;
+    void resolveLinkedOrderId(linkedOrderRef)
+      .catch(() => null)
+      .then((id) => {
+        if (cancelled) return;
+        if (id) void openDetail({ id }, 'summary');
+        else syncOrderParam(null);
+      });
+    return () => { cancelled = true; };
+  }, [linkedOrderRef, companiesReady, openDetail, syncOrderParam]);
 
   const goToGenerateDocument = useCallback((order: ManagedOrder) => {
     setDetailTab('summary');
@@ -1782,7 +1846,7 @@ export default function PedidosMulticanal() {
         )}
       />
 
-      <Sheet open={detailOpen} onOpenChange={setDetailOpen}>
+      <Sheet open={detailOpen} onOpenChange={(open) => { if (!open) closeDetail(); }}>
         <SheetContent
           showCloseButton={false}
           className="gap-0 overflow-hidden border-l border-border/70 p-0 sm:max-w-[44rem]"
@@ -1824,6 +1888,7 @@ export default function PedidosMulticanal() {
                       {isAdmin && <DropdownMenuItem onClick={() => { dateMutation.reset(); setDateOrder(detail); }}><CalendarDays /> Cambiar fecha de registro</DropdownMenuItem>}
                       {detail.documentRequirement !== 'disabled' && <DropdownMenuItem onClick={() => focusDetailSection('order-document')}><FileText /> Ver comprobante</DropdownMenuItem>}
                       <DropdownMenuItem onClick={() => void navigator.clipboard.writeText(detail.externalOrderNumber)}><Copy /> Copiar número</DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => void navigator.clipboard.writeText(orderDeepLink(detail.id)).then(() => setSuccessMessage('Enlace del pedido copiado.'))}><Link2 /> Copiar enlace</DropdownMenuItem>
                       {canCancelOrders && canCancelManualOrder(detail) && (
                         <>
                           <DropdownMenuSeparator />
@@ -1834,7 +1899,7 @@ export default function PedidosMulticanal() {
                       )}
                     </DropdownMenuContent>
                   </DropdownMenu>
-                  <Button type="button" variant="ghost" size="icon-sm" className="size-8 text-muted-foreground" aria-label="Cerrar" title="Cerrar" onClick={() => setDetailOpen(false)}>
+                  <Button type="button" variant="ghost" size="icon-sm" className="size-8 text-muted-foreground" aria-label="Cerrar" title="Cerrar" onClick={closeDetail}>
                     <X className="size-4" />
                   </Button>
                 </div>
