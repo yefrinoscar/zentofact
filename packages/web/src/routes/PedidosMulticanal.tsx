@@ -67,7 +67,7 @@ import {
 } from '../components/order-detail/OrderDetailParts';
 import { BuyerConversation } from '../components/buyer-messages/BuyerConversation';
 import { QuantityTag } from '../components/QuantityTag';
-import { DeliveryTag, PaymentMethodTag } from '../components/payment-delivery-tags';
+import { PaymentDeliveryCell } from '../components/payment-delivery-tags';
 import { resolvedPaymentMethod } from '../lib/store-channel';
 import api from '../lib/api';
 import { cn } from '../lib/cn';
@@ -1625,23 +1625,13 @@ export default function PedidosMulticanal() {
     {
       id: 'payment',
       header: 'Pago y entrega',
-      size: 132,
+      size: 150,
       cell: ({ row }) => {
         if (!isOwnStoreChannel(row.original.channelCode)) return null;
         const resolvedMethod = resolvedPaymentMethod(row.original);
         const method = resolvedMethod ? paymentMethodLabel(row.original) : '';
         const delivery = deliveryLabel(row.original);
-        return (
-          <div className="flex min-w-0 flex-col items-start gap-1">
-            <PaymentMethodTag
-              method={resolvedMethod}
-              label={method || <span className="font-medium normal-case text-muted-foreground">Sin método</span>}
-            />
-            <DeliveryTag
-              label={deliveryShowsAsTag(delivery) ? delivery : <span className="font-medium normal-case text-muted-foreground">Sin entrega</span>}
-            />
-          </div>
-        );
+        return <PaymentDeliveryCell method={resolvedMethod} methodLabel={method} delivery={deliveryShowsAsTag(delivery) ? delivery : ''} />;
       },
     },
     {
