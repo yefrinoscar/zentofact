@@ -92,7 +92,7 @@ export function PropertyRow({ icon, label, align = 'center', children }: { icon?
   return (
     <div className={cn(ROW_CLASS, 'hover:bg-muted/40', align === 'start' ? 'items-start py-2' : 'items-center')}>
       <span className={cn(LABEL_CLASS, align === 'start' && 'pt-px')}>{icon}{label}</span>
-      <div className="min-w-0 text-sm">{children}</div>
+      <div className="min-w-0 text-sm [overflow-wrap:anywhere]">{children}</div>
     </div>
   );
 }

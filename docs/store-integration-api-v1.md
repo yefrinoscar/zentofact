@@ -36,7 +36,7 @@ Store owns: orderNumber, customer, document request, items, amounts, payment, fu
   "fulfillment": {
     "type": "delivery",                  // "delivery" | "pickup"
     "zone": "lima",                      // "lima" | "provincia" | null (pickup)
-    "address": { "recipient": "Ana Pérez", "line1": "...", "line2": "...", "district": "...", "department": "cusco", "reference": "...", "phone": "..." }
+    "address": { "recipient": "Ana Pérez", "line1": "...", "line2": "...", "district": "...", "department": "cusco", "reference": "...", "location": "https://maps.app.goo.gl/... | -12.0464, -77.0428", "phone": "..." }   // location optional (≤2000); a map link or coordinates sent in line2 is moved here
   },
   "items": [ { "id": "ordli_...", "sku": "ABC-1", "description": "Producto X - Rojo", "quantity": 2, "unitPrice": 59.90, "discount": 10.00, "total": 109.80 } ],
   "shipping": { "description": "Envío Provincia", "total": 15.00 },   // total 0 allowed (free/pickup)
