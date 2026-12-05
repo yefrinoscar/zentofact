@@ -1,3 +1,5 @@
+import type { CourierSuggestion } from './product-shipping';
+
 export type LogisticsStage = 'pending' | 'ready' | 'shipped';
 /** limbo / reset filtran las tiendas web (canal external) por marca; manual es la venta en tienda. */
 export type LogisticsChannel = 'falabella' | 'ripley' | 'mercado_libre' | 'limbo' | 'reset' | 'manual';
@@ -41,6 +43,8 @@ export type LogisticsOrderLike = {
     storeCancellationHoldAt?: string | null;
   } | null;
   labelPrint?: { printCount?: number | null; lastPrintedAt?: string | null } | null;
+  /** Courier sugerido por la convención de envío (solo tiendas web). */
+  courierSuggestion?: CourierSuggestion | null;
 };
 
 export type StoreFulfillment = {

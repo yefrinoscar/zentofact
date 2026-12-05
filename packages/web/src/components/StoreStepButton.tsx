@@ -10,6 +10,7 @@ import {
   type LogisticsOrderLike,
   type StoreStep,
 } from '../lib/logistics-inbox';
+import { courierSuggestionHint } from '../lib/product-shipping';
 import { useOperatorSnackbar } from './OperatorSnackbar';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
@@ -58,6 +59,7 @@ export function StoreStepButton({
   const [trackingUrl, setTrackingUrl] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const next = nextStoreStep(order);
+  const courierHint = courierSuggestionHint(order.courierSuggestion);
 
   const mutation = useMutation({
     mutationFn: (input: { step: StoreStep; carrier?: string; trackingNumber?: string; trackingUrl?: string }) => (
@@ -83,7 +85,7 @@ export function StoreStepButton({
 
   const run = () => {
     if (next.step === 'ship') {
-      setCarrier(String(order.shipping?.carrier || '').trim().toLowerCase());
+      setCarrier(String(order.shipping?.carrier || order.courierSuggestion?.carrier || '').trim().toLowerCase());
       setFormError(null);
       mutation.reset();
       setShipOpen(true);
@@ -147,6 +149,7 @@ export function StoreStepButton({
                   <option key={option.value} value={option.value}>{option.label}</option>
                 ))}
               </select>
+              {courierHint && <p className="text-xs text-muted-foreground">{courierHint}</p>}
             </div>
             <div className="grid gap-1.5">
               <Label htmlFor={`store-ship-tracking-${order.id}`}>Número de seguimiento</Label>

@@ -1,4 +1,5 @@
 import { MARKETPLACE_RAW_IMAGE_SQL } from './item-image.js';
+import { productShippingType } from '../shipping-courier.js';
 import {
   finiteNumber,
   httpError,
@@ -1179,8 +1180,8 @@ export async function createProduct(input, actorUserId, db) {
         `insert into products (
            main_sku, name, description, brand, status, attributes, barcode,
            image_url, reference_price, wholesale_price, commission_amount, profit_owner,
-           created_by, updated_by
-         ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13)
+           shipping_type, created_by, updated_by
+         ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$14)
          returning *`,
         [
           mainSku,
@@ -1195,6 +1196,7 @@ export async function createProduct(input, actorUserId, db) {
           wholesalePrice(input.wholesalePrice),
           commissionAmount(input.commissionAmount),
           profitOwnerValue(input.profitOwner),
+          productShippingType(input.shippingType) ?? null,
           actorUserId ? String(actorUserId) : null,
         ],
       );
@@ -1232,6 +1234,7 @@ export async function updateProduct(id, input, actorUserId, db) {
   if (input.wholesalePrice !== undefined) add('wholesale_price', wholesalePrice(input.wholesalePrice));
   if (input.commissionAmount !== undefined) add('commission_amount', commissionAmount(input.commissionAmount));
   if (input.profitOwner !== undefined) add('profit_owner', profitOwnerValue(input.profitOwner));
+  if (input.shippingType !== undefined) add('shipping_type', productShippingType(input.shippingType));
   if (!fields.length) return getProduct(productId, target);
   add('updated_by', actorUserId ? String(actorUserId) : null);
   values.push(productId);

@@ -1231,6 +1231,17 @@ const DDL = `
     ON products(profit_owner)
     WHERE profit_owner IS NOT NULL;
 
+  -- Tipo de envío del Producto: courier (el courier de Lima de cada tienda,
+  -- p. ej. Dinsides en LIMBO) o express (Envío propio). Null: se elige al despachar.
+  ALTER TABLE products
+    ADD COLUMN IF NOT EXISTS shipping_type TEXT;
+  DO $$ BEGIN
+    ALTER TABLE products
+      ADD CONSTRAINT products_shipping_type_valid
+      CHECK (shipping_type IS NULL OR shipping_type IN ('courier', 'express'));
+  EXCEPTION WHEN duplicate_object THEN NULL;
+  END $$;
+
   -- Búsqueda operacional del catálogo. Trigram mantiene rápidas las búsquedas
   -- parciales por SKU/nombre cuando la tabla crece.
   CREATE EXTENSION IF NOT EXISTS pg_trgm;
