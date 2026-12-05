@@ -294,16 +294,28 @@ test('auth: llave válida, entorno distinto, revocada, secreto incorrecto y cuen
   assert.throws(() => assertScope(['orders:read'], 'orders:write'), (error) => error.code === 'forbidden_scope');
 });
 
-test('plazo de despacho de la tienda: siguiente día hábil en Lima, a mediodía', () => {
+test('plazo de despacho de la tienda: siguiente día hábil (lun–sáb) en Lima, con corte a las 3:00 a. m.', () => {
   // Martes 1-dic 22:20 Lima (ya es miércoles en UTC) → miércoles 2-dic 12:00 Lima.
   assert.equal(storePromisedShippingAt('2026-12-02T03:20:19.691Z'), '2026-12-02T17:00:00.000Z');
-  // Viernes → lunes; sábado y domingo → lunes.
-  assert.equal(storePromisedShippingAt('2026-12-04T15:00:00.000Z'), '2026-12-07T17:00:00.000Z');
+  // Viernes → sábado (el sábado se despacha); sábado y domingo → lunes.
+  assert.equal(storePromisedShippingAt('2026-12-04T15:00:00.000Z'), '2026-12-05T17:00:00.000Z');
   assert.equal(storePromisedShippingAt('2026-12-05T15:00:00.000Z'), '2026-12-07T17:00:00.000Z');
   assert.equal(storePromisedShippingAt('2026-12-06T15:00:00.000Z'), '2026-12-07T17:00:00.000Z');
+  // Corte 3:00 a. m.: viernes 4-dic 00:08 Lima cuenta como jueves → sale el viernes 4-dic.
+  assert.equal(storePromisedShippingAt('2026-12-04T05:08:00.000Z'), '2026-12-04T17:00:00.000Z');
+  // 02:59 sigue siendo del día anterior; 03:00 ya es del día.
+  assert.equal(storePromisedShippingAt('2026-12-04T07:59:00.000Z'), '2026-12-04T17:00:00.000Z');
+  assert.equal(storePromisedShippingAt('2026-12-04T08:00:00.000Z'), '2026-12-05T17:00:00.000Z');
+  // Sábado 02:00 → sábado; sábado 03:00 en adelante → lunes.
+  assert.equal(storePromisedShippingAt('2026-12-05T07:00:00.000Z'), '2026-12-05T17:00:00.000Z');
+  assert.equal(storePromisedShippingAt('2026-12-05T08:00:00.000Z'), '2026-12-07T17:00:00.000Z');
+  // Domingo 02:00 (el domingo no se despacha) → lunes; lunes 02:00 → lunes.
+  assert.equal(storePromisedShippingAt('2026-12-07T07:00:00.000Z'), '2026-12-07T17:00:00.000Z');
+  assert.equal(storePromisedShippingAt('2026-12-06T07:00:00.000Z'), '2026-12-07T17:00:00.000Z');
   // Regla por tienda: 0 = mismo día, 2 = dos días hábiles.
   assert.equal(storePromisedShippingAt('2026-12-03T15:00:00.000Z', 0), '2026-12-03T17:00:00.000Z');
-  assert.equal(storePromisedShippingAt('2026-12-03T15:00:00.000Z', 2), '2026-12-07T17:00:00.000Z');
+  assert.equal(storePromisedShippingAt('2026-12-03T15:00:00.000Z', 2), '2026-12-05T17:00:00.000Z');
+  assert.equal(storePromisedShippingAt('2026-12-04T15:00:00.000Z', 2), '2026-12-07T17:00:00.000Z');
   assert.equal(storePromisedShippingAt(null), null);
   assert.equal(storePromisedShippingAt('no-fecha'), null);
   assert.equal(storeSettings({ settings: {} }).shipByBusinessDays, 1);

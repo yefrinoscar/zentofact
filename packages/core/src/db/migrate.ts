@@ -2069,19 +2069,20 @@ export async function runMigrations(pool: Pool): Promise<void> {
 
 // Pedidos de tienda web (canal external) sin fecha prometida: la tienda no la
 // manda, así que se deriva con la misma regla que storePromisedShippingAt
-// (packages/server/src/integration/settings.js): N días hábiles (lun–vie, Lima)
+// (packages/server/src/integration/settings.js): N días hábiles (lun–sáb, Lima)
 // después de la compra según settings.shipByBusinessDays (por defecto 1), a
-// mediodía de Lima. Idempotente: solo toca filas con la fecha en null.
+// mediodía de Lima. Una compra antes de las 3:00 a. m. cuenta como del día
+// anterior (corte de Dinsides). Idempotente: solo toca filas con la fecha en null.
 const STORE_PROMISED_SHIPPING_BACKFILL = `
   UPDATE orders o
   SET promised_shipping_at = (
     SELECT (d::date + time '12:00') AT TIME ZONE 'America/Lima'
     FROM generate_series(
-      (o.ordered_at AT TIME ZONE 'America/Lima')::date + CASE WHEN rule.days = 0 THEN 0 ELSE 1 END,
-      (o.ordered_at AT TIME ZONE 'America/Lima')::date + 60,
+      (o.ordered_at AT TIME ZONE 'America/Lima' - interval '3 hours')::date + CASE WHEN rule.days = 0 THEN 0 ELSE 1 END,
+      (o.ordered_at AT TIME ZONE 'America/Lima' - interval '3 hours')::date + 60,
       interval '1 day'
     ) AS d
-    WHERE rule.days = 0 OR extract(isodow FROM d) < 6
+    WHERE rule.days = 0 OR extract(isodow FROM d) < 7
     ORDER BY d
     OFFSET greatest(rule.days, 1) - 1
     LIMIT 1
