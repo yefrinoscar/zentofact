@@ -18,6 +18,8 @@ import {
   isMedusaChannelName,
 } from '../lib/logistics-inbox';
 import { StoreStepButton } from '../components/StoreStepButton';
+import { DinsidesShipmentControl, useDinsidesInboxAccounts } from '../components/DinsidesShipmentControl';
+import { isDinsidesManaged } from '../lib/dinsides';
 import { storeBrandLabel } from '../lib/store-channel';
 import {
   ChannelMark, CopyableOrderNumber, ProductThumb, ProductImageLightbox, QuantityTag, ShalomTag, StoreDocumentButton,
@@ -155,8 +157,12 @@ export function BandejaOperativa({ view, error, busy, layout = '1', resetKey }: 
   const isPending = view.stage === 'pending';
   const isReady = view.stage === 'ready';
   const locked = busy || error || view.fetching || view.printing || view.busyOrderId !== null;
+  // Pedidos de tienda que se despachan con Dinsides: un solo «Marcar listo» y luego «Imprimir», como Falabella.
+  const dinsidesAccounts = useDinsidesInboxAccounts().data;
+  const dinsidesCompanies = new Set((dinsidesAccounts || []).map((account) => account.companyId));
+  const viaDinsides = (order: LogisticsOrder) => isDinsidesManaged(order, dinsidesCompanies);
   const eligible = view.orders.filter((order) => (
-    canMarkLogisticsReady(order) || canMarkLogisticsDelivered(order) || (isReady && canPrintLogisticsLabel(order))
+    canMarkLogisticsReady(order) || canMarkLogisticsDelivered(order) || (isReady && canPrintLogisticsLabel(order) && !viaDinsides(order))
   ));
   const selectedOrders = eligible.filter((order) => selected.has(order.id));
   const allSelected = eligible.length > 0 && selectedOrders.length === eligible.length;
@@ -165,7 +171,7 @@ export function BandejaOperativa({ view, error, busy, layout = '1', resetKey }: 
   const selectedPrint = selectedOrders.filter(canPrintLogisticsLabel);
   const defaultReady = view.orders.filter(canMarkLogisticsReady);
   const defaultDeliver = view.orders.filter(canMarkLogisticsDelivered);
-  const unprinted = view.orders.filter((order) => canPrintLogisticsLabel(order) && !labelWasPrinted(order));
+  const unprinted = view.orders.filter((order) => canPrintLogisticsLabel(order) && !viaDinsides(order) && !labelWasPrinted(order));
   const toPrint = remainingReadyToPrint(view.counts);
   const readyTargets = selectedOrders.length ? selectedReady : defaultReady;
   const deliverTargets = selectedOrders.length ? selectedDeliver : defaultDeliver;
@@ -198,7 +204,7 @@ export function BandejaOperativa({ view, error, busy, layout = '1', resetKey }: 
   });
 
   const renderOrder = (order: LogisticsOrder, tone?: string) => {
-                      const selectable = canMarkLogisticsReady(order) || canMarkLogisticsDelivered(order) || (isReady && canPrintLogisticsLabel(order));
+                      const selectable = canMarkLogisticsReady(order) || canMarkLogisticsDelivered(order) || (isReady && canPrintLogisticsLabel(order) && !viaDinsides(order));
                       const printed = labelWasPrinted(order);
                       const addressSummary = logisticsAddressSummary(order.shipping);
                       const addressTitle = logisticsAddressTitle(order.shipping);
@@ -264,9 +270,11 @@ export function BandejaOperativa({ view, error, busy, layout = '1', resetKey }: 
                               )}
                               {canMarkLogisticsDelivered(order) && <Button size="sm" disabled={locked || !view.canDispatch} onClick={() => view.requestDeliver(order)}><Truck />Marcar entregado</Button>}
                               {canMarkLogisticsReady(order) && <Button size="sm" variant="outline" disabled={locked || !view.canDispatch} onClick={() => view.requestReady(order)}><PackageCheck />{logisticsReadyActionLabel(order)}</Button>}
+                              {viaDinsides(order) ? <DinsidesShipmentControl order={order} disabled={locked || !view.canDispatch} /> : <>
                               {nextStoreStep(order) && <StoreStepButton order={order} disabled={locked || !view.canDispatch} />}
                               {canPrintLogisticsLabel(order) && <Button size="sm" variant={canMarkLogisticsDelivered(order) || nextStoreStep(order) ? 'ghost' : 'outline'} disabled={locked} onClick={() => view.printOrders([order])}>{printed ? <Check /> : <Printer />}{printed ? 'Reimprimir' : 'Imprimir'}</Button>}
-                              {order.channelCode !== 'mercado_libre' && !canMarkLogisticsDelivered(order) && !canMarkLogisticsReady(order) && !nextStoreStep(order) && !canPrintLogisticsLabel(order) && view.stage !== 'shipped' && <span className="text-xs text-muted-foreground">{order.channelCode === 'ripley' ? 'Etiqueta no disponible' : 'Sin acción disponible'}</span>}
+                              </>}
+                              {order.channelCode !== 'mercado_libre' && !viaDinsides(order) && !canMarkLogisticsDelivered(order) && !canMarkLogisticsReady(order) && !nextStoreStep(order) && !canPrintLogisticsLabel(order) && view.stage !== 'shipped' && <span className="text-xs text-muted-foreground">{order.channelCode === 'ripley' ? 'Etiqueta no disponible' : 'Sin acción disponible'}</span>}
                             </span>}
                         </div>
                         {layout === '12' && <p className="col-start-2 text-sm font-semibold tabular-nums md:col-start-3">{orderUnits(order)} {orderUnits(order) === 1 ? 'unidad para empacar' : 'unidades para empacar'}</p>}
@@ -394,7 +402,9 @@ export function BandejaOperativa({ view, error, busy, layout = '1', resetKey }: 
             <p className="text-sm font-medium">{logisticsDeadlineLabel(focused, view.now)}</p>
           </div>
           <div className="space-y-5">{focused.items.map((item) => <div key={item.id} className="flex flex-wrap items-center gap-5 border-b pb-5"><ProductThumb item={item} className="size-36 rounded-lg bg-white sm:size-44" onOpen={setPreview} /><div className="min-w-0 flex-1"><p className="text-lg font-semibold">{item.description}</p>{logisticsItemSku(item) && <p className="my-2 font-mono text-sm text-muted-foreground">{logisticsItemSku(item)}</p>}<QuantityTag item={item} /></div></div>)}</div>
-          <div className="mt-5 flex flex-wrap items-center justify-between gap-3"><span className="text-sm text-muted-foreground">Revisa los productos antes de continuar.</span>{canMarkLogisticsDelivered(focused) ? <Button size="lg" disabled={locked || !view.canDispatch} onClick={() => view.requestDeliver(focused)}><Truck />Marcar pedido entregado</Button> : nextStoreStep(focused) ? (
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-3"><span className="text-sm text-muted-foreground">Revisa los productos antes de continuar.</span>{canMarkLogisticsDelivered(focused) ? <Button size="lg" disabled={locked || !view.canDispatch} onClick={() => view.requestDeliver(focused)}><Truck />Marcar pedido entregado</Button> : viaDinsides(focused) ? (
+              <DinsidesShipmentControl order={focused} size="lg" disabled={locked || !view.canDispatch} />
+            ) : nextStoreStep(focused) ? (
               <div className="flex flex-wrap gap-2">
                 {canPrintLogisticsLabel(focused) && (
                   <Button size="lg" variant="outline" disabled={locked} onClick={() => view.printOrders([focused])}>

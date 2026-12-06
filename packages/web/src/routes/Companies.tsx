@@ -13,6 +13,7 @@ import {
 } from '@tanstack/react-table';
 import api from '../lib/api';
 import { AddMedusaStoreForm, MedusaStoreDetail, medusaStoreStatus, useMedusaStores } from '@/components/MedusaStoresSection';
+import { DinsidesMark, DinsidesSection, useDinsidesAccount } from '@/components/DinsidesSection';
 import { ChannelMark } from '@/components/channel-mark';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -177,7 +178,7 @@ type OrderSyncStatus = {
 };
 
 type CompanyEditorSection = 'company' | 'channels';
-type ChannelView = 'mercado_libre' | 'falabella' | 'ripley' | `medusa:${number}` | 'medusa:new';
+type ChannelView = 'mercado_libre' | 'falabella' | 'ripley' | `medusa:${number}` | 'medusa:new' | 'dinsides';
 
 const initialAutoEmission: ChannelAutoEmission = { falabella: false, ripley: false };
 const initialAutoCreateOrders: ChannelAutoCreateOrders = { falabella: true, ripley: true };
@@ -338,6 +339,7 @@ export default function Companies() {
   const [editorSection, setEditorSection] = useState<CompanyEditorSection>('company');
   const [channelView, setChannelView] = useState<ChannelView>('mercado_libre');
   const medusaQuery = useMedusaStores(editing?.id);
+  const dinsidesQuery = useDinsidesAccount(editing?.id);
 
   const load = () => {
     setLoadingCompanies(true);
@@ -1024,6 +1026,14 @@ export default function Companies() {
                           >
                             <Plus className="size-3.5" /> Agregar tienda
                           </button>
+                          <p className="mt-3 px-2 pb-1 text-xs font-medium text-muted-foreground">Courier</p>
+                          <ChannelNavItem
+                            active={channelView === 'dinsides'}
+                            mark={<DinsidesMark />}
+                            label="Dinsides"
+                            ok={Boolean(dinsidesQuery.data?.active)}
+                            onClick={() => setChannelView('dinsides')}
+                          />
                         </>
                       ) : null}
                     </nav>
@@ -1141,6 +1151,7 @@ export default function Companies() {
                         </section>
                       )}
 
+                      {editing?.id && channelView === 'dinsides' && <DinsidesSection key={editing.id} companyId={editing.id} />}
                       {editing?.id && channelView === 'medusa:new' && (
                         <AddMedusaStoreForm
                           key={editing.id}

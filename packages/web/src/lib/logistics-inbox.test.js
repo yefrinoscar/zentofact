@@ -618,8 +618,8 @@ test('los pedidos web imprimen guía pero no heredan el entregado manual', () =>
 
 test('pasos de despacho de un pedido web con envío', () => {
   const base = { channelCode: 'external', shipping: { type: 'envio' } };
-  assert.deepEqual(nextStoreStep({ ...base, fulfillmentStatus: 'pending' }), { step: 'confirm', label: 'Confirmar' });
-  assert.deepEqual(nextStoreStep({ ...base, fulfillmentStatus: 'preparing' }), { step: 'ready', label: 'Listo' });
+  assert.deepEqual(nextStoreStep({ ...base, fulfillmentStatus: 'pending' }), { step: 'ready', label: 'Marcar listo' });
+  assert.deepEqual(nextStoreStep({ ...base, fulfillmentStatus: 'preparing' }), { step: 'ready', label: 'Marcar listo' });
   assert.deepEqual(nextStoreStep({ ...base, fulfillmentStatus: 'ready_to_ship' }), { step: 'ship', label: 'Enviado' });
   assert.deepEqual(nextStoreStep({ ...base, fulfillmentStatus: 'shipped' }), { step: 'deliver', label: 'Entregado' });
   assert.equal(nextStoreStep({ ...base, fulfillmentStatus: 'delivered' }), null);
@@ -650,12 +650,12 @@ test('la siguiente acción de bandeja de un pedido web es su paso de tienda', ()
   const order = { channelCode: 'external', fulfillmentStatus: 'shipped', shipping: { type: 'envio' } };
   assert.deepEqual(logisticsNextStep(order), { kind: 'store', step: 'deliver', label: 'Entregado' });
   assert.deepEqual(logisticsNextStep({ ...order, fulfillmentStatus: 'delivered' }), { kind: 'view', label: 'Ver detalle' });
-  assert.deepEqual(logisticsNextStep({ ...order, fulfillmentStatus: 'pending' }), { kind: 'store', step: 'confirm', label: 'Confirmar' });
+  assert.deepEqual(logisticsNextStep({ ...order, fulfillmentStatus: 'pending' }), { kind: 'store', step: 'ready', label: 'Marcar listo' });
   assert.deepEqual(
     logisticsFlowSteps({ ...order, fulfillmentStatus: 'ready_to_ship' }).map((step) => [step.label, step.state]),
     [['Confirmar', 'done'], ['Preparar', 'done'], ['Enviar', 'current'], ['Entregar', 'todo']],
   );
-  assert.match(logisticsFlowCopy({ ...order, fulfillmentStatus: 'pending' }), /Confírmalo/);
+  assert.match(logisticsFlowCopy({ ...order, fulfillmentStatus: 'pending' }), /márcalo listo/);
   assert.match(logisticsFlowCopy({ ...order, fulfillmentStatus: 'ready_to_ship' }), /seguimiento/);
 });
 

@@ -65,6 +65,8 @@ import {
   type StatusTone,
   type TimelineGroup,
 } from '../components/order-detail/OrderDetailParts';
+import { DinsidesLinkSection, DinsidesTrackingSection } from '../components/order-detail/DinsidesTrackingSection';
+import { dinsidesShipmentOf, type DinsidesLinkResult } from '../lib/dinsides';
 import { BuyerConversation } from '../components/buyer-messages/BuyerConversation';
 import { QuantityTag } from '../components/QuantityTag';
 import { PaymentDeliveryCell } from '../components/payment-delivery-tags';
@@ -1562,6 +1564,20 @@ export default function PedidosMulticanal() {
     },
   });
 
+  /** Tras asociar un envío del portal de Dinsides: aviso, recarga del detalle y de las listas. */
+  const onDinsidesLinked = async (result: DinsidesLinkResult) => {
+    setSuccessMessage(`Envío Dinsides ${result.shipment.codigo} asociado.`);
+    const warnings = [result.mismatch, result.advanceError ? `El despacho no avanzó: ${result.advanceError}` : null].filter(Boolean);
+    setDetailError(warnings.join(' '));
+    await Promise.all([
+      ...['managed-orders', 'managed-order-sales-pulse', 'logistics-inbox'].map((key) =>
+        queryClient.invalidateQueries({ queryKey: [key] })),
+      latestDetail.current?.id === result.orderId ? refreshDetailWhenIdle(result.orderId).catch(() => {
+        setDetailError('El envío quedó asociado. Vuelve a abrir el detalle para actualizarlo.');
+      }) : Promise.resolve(),
+    ]);
+  };
+
   const dateMutation = useMutation({
     mutationFn: (input: { id: number; date: string }) => api.updateManagedOrderDate(input.id, input.date),
     onSuccess: (updated) => {
@@ -2196,6 +2212,20 @@ export default function PedidosMulticanal() {
                         )}
                       </PropertySection>
                     ) : null}
+
+                    {(() => {
+                      const dinsides = dinsidesShipmentOf(detail);
+                      return dinsides ? (
+                        <DinsidesTrackingSection
+                          orderId={detail.id}
+                          shipment={dinsides}
+                          renderCode={(code) => <CopyableValue value={code} />}
+                          onError={setDetailError}
+                        />
+                      ) : (
+                        <DinsidesLinkSection order={detail} onLinked={onDinsidesLinked} />
+                      );
+                    })()}
 
                     {detail.channelCode === 'ripley' && (
                       <PropertySection

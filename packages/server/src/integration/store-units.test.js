@@ -360,3 +360,19 @@ test('PUT: un enlace de mapa o coordenadas en line2 se guarda entero como ubicac
   assert.equal(apartment.fulfillment.address.line2, 'Dpto 4');
   assert.equal(apartment.fulfillment.address.location, null);
 });
+
+test('marcar listo desde un pedido nuevo lo confirma en el mismo paso', () => {
+  const plan = planStoreStep(
+    { order_status: 'new', fulfillment_status: 'pending', shipping: { type: 'envio' }, metadata: {} },
+    { step: 'ready' },
+    new Date('2026-12-05T17:00:00Z'),
+  );
+  assert.equal(plan.target, 'ready_to_ship');
+  assert.equal(plan.orderStatus, 'confirmed');
+  assert.ok(plan.storeFulfillment.confirmedAt && plan.storeFulfillment.readyAt);
+  const already = planStoreStep(
+    { order_status: 'completed', fulfillment_status: 'preparing', shipping: { type: 'envio' }, metadata: {} },
+    { step: 'ready' },
+  );
+  assert.equal(already.orderStatus, 'completed');
+});
