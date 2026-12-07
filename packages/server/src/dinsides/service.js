@@ -914,7 +914,10 @@ export async function simulateDinsidesState(input = {}, deps = {}) {
 
 // ── Envío automático ──
 
-export const AUTO_EVERY_MS = 60_000;
+// El envío se crea al entrar el pedido (onStoreOrderCreated). El worker es la red
+// de seguridad: reintentos de errores pasajeros y pedidos que entraron con el
+// proceso reiniciándose.
+export const AUTO_EVERY_MS = 5 * 60_000;
 export const AUTO_ACTOR = 'Dinsides automático';
 const AUTO_MAX_ATTEMPTS = 3;
 const AUTO_BATCH = 20;
@@ -938,9 +941,11 @@ async function markAuto(db, orderId, patch) {
  * listo). Solo pedidos que llegaron desde `auto_create_since`, nunca uno que ya
  * tuvo envío (si el operador lo anuló, decide él) y como mucho 3 intentos: un
  * pedido con datos incompletos o fuera de la convención queda en la bandeja.
+ * Con `deps.orderId` mira solo ese pedido (al entrar a Zentofact).
  */
 export async function autoCreateDinsidesShipments(deps = {}) {
   const db = deps.db || await defaultPool();
+  const onlyOrderId = deps.orderId == null ? null : Number(deps.orderId);
   const accounts = (await db.query('select company_id, mode, auto_create_since from dinsides_accounts where active and auto_create')).rows;
   const summary = { created: 0, skipped: 0, failed: 0 };
   for (const account of accounts) {
@@ -960,9 +965,10 @@ export async function autoCreateDinsidesShipments(deps = {}) {
          and not (o.metadata ? 'storeCancellationHoldAt')
          and coalesce(o.metadata->'dinsidesAuto'->>'final', 'false') <> 'true'
          and coalesce((o.metadata->'dinsidesAuto'->>'intentos')::int, 0) < $3
+         and ($5::bigint is null or o.id = $5)
        order by o.created_at
        limit $4`,
-      [account.company_id, account.auto_create_since, AUTO_MAX_ATTEMPTS, AUTO_BATCH],
+      [account.company_id, account.auto_create_since, AUTO_MAX_ATTEMPTS, AUTO_BATCH, onlyOrderId],
     )).rows;
     for (const { id } of candidates) {
       const order = (await db.query(`select metadata->'dinsidesAuto' as auto from orders where id=$1`, [id])).rows[0];
@@ -991,6 +997,22 @@ export async function autoCreateDinsidesShipments(deps = {}) {
     }
   }
   return summary;
+}
+
+/**
+ * Al entrar un pedido nuevo de la tienda web: crea su envío en el acto, sin
+ * esperar al worker. No bloquea la ingesta; un fallo queda para el worker.
+ */
+export function createDinsidesShipmentOnArrival(orderId, deps = {}) {
+  return autoCreateDinsidesShipments({ ...deps, orderId })
+    .then((summary) => {
+      if (summary.created || summary.skipped || summary.failed) console.log('[dinsides] al entrar el pedido', orderId, JSON.stringify(summary));
+      return summary;
+    })
+    .catch((error) => {
+      console.warn('[dinsides] no se pudo crear el envío al entrar el pedido', orderId, error?.message || error);
+      return null;
+    });
 }
 
 /** Motivo de anulación para pedidos cancelados: «POR TIENDA» si existe, si no el primero. */

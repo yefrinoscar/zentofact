@@ -40,7 +40,9 @@ sequenceDiagram
 
 ## Envío automático
 
-Con «Envío automático» activo (Empresas → Canales → Dinsides, activo por defecto), nadie toca «Marcar listo»: el worker `dinsides-automatico` (cada 60 s) crea el envío de cada pedido pagado de la tienda web que la convención manda a Dinsides, y el pedido queda Confirmado / listo para enviar. Dinsides lo recoge el día de reparto según el corte del turno.
+Con «Envío automático» activo (Empresas → Canales → Dinsides, activo por defecto), nadie toca «Marcar listo»: al entrar a Zentofact un pedido pagado de la tienda web que la convención manda a Dinsides, se crea su envío en el acto (`onStoreOrderCreated` en `upsertStoreOrder`, después del commit; sirve igual para el poller de Medusa y el API de tiendas) y el pedido queda Confirmado / listo para enviar. Dinsides lo recoge el día de reparto según el corte del turno.
+
+El worker `dinsides-automatico` (cada 5 min) es la red de seguridad: reintenta errores pasajeros y toma pedidos que entraron con el proceso reiniciándose. Los dos usan el lock del pedido y la misma Idempotency-Key, así que no hay envíos dobles.
 
 - Solo pedidos que llegaron a Zentofact desde `auto_create_since` (cuando se activó): los pendientes que ya había no se tocan. Nunca uno que ya tuvo envío (si el operador lo anuló, decide él) ni uno retenido por reembolso.
 - Datos incompletos (distrito, dirección) o fuera de la convención: no reintenta; el pedido queda en la bandeja con «Marcar listo» y el motivo en su tooltip (`metadata.dinsidesAuto`). Un error pasajero se reintenta hasta 3 veces. Una clave rechazada no gasta intentos.

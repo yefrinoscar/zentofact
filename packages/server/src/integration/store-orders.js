@@ -219,7 +219,30 @@ async function hasActiveDocument(db, row) {
  * de ingestOrder, preservando lo que es de Zentofact (avance de despacho,
  * comprobantes). Versionado por updatedAt.
  */
+// Avisos al crear un pedido de tienda, después del commit (p. ej. el envío
+// Dinsides automático). Se registran al arrancar el servidor; un aviso que
+// falla no afecta la ingesta.
+const createdListeners = new Set();
+export function onStoreOrderCreated(listener) {
+  createdListeners.add(listener);
+  return () => createdListeners.delete(listener);
+}
+
+function notifyCreated(orderId) {
+  for (const listener of createdListeners) {
+    Promise.resolve().then(() => listener(orderId)).catch((error) => {
+      console.warn('[tienda] aviso de pedido nuevo falló', orderId, error?.message || error);
+    });
+  }
+}
+
 export async function upsertStoreOrder(account, externalIdInput, body, db) {
+  const result = await upsertStoreOrderTx(account, externalIdInput, body, db);
+  if (result.created && result.order?.zentofactId != null) notifyCreated(result.order.zentofactId);
+  return result;
+}
+
+async function upsertStoreOrderTx(account, externalIdInput, body, db) {
   const { errors, value } = validateStoreOrderPayload(body, externalIdInput, {
     allowZeroLines: account.settings?.source === 'medusa',
   });

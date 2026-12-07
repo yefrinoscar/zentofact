@@ -6,10 +6,12 @@ import {
   autoCancelDinsidesShipments,
   autoCancelReason,
   autoCreateDinsidesShipments,
+  createDinsidesShipmentOnArrival,
   setDinsidesOptions,
 } from './service.js';
 import { stepsForState } from './shipment.js';
 import { courierTracking, trackingMetadataPatch } from '../medusa/push.js';
+import { onStoreOrderCreated } from '../integration/store-orders.js';
 
 const PROD = { RAILWAY_ENVIRONMENT_NAME: 'production' };
 const LOCAL = {};
@@ -156,4 +158,26 @@ test('seguimiento en la tienda: guía Dinsides en metadata desde el registro, se
   assert.deepEqual(courierTracking(row({ codigo: 'TEST-1', estado: 'registrado' })), { carrier: 'dinsides', number: 'TEST-1', url: null });
   assert.deepEqual(trackingMetadataPatch(row({ codigo: 'K7M2QX', estado: 'anulado' }), { zentofact_tracking: { number: 'K7M2QX' } }), { zentofact_tracking: '' });
   assert.equal(trackingMetadataPatch({ metadata: {} }, {}), null);
+});
+
+test('al entrar el pedido: crea su envío en el acto, solo ese pedido, sin romper la ingesta si falla', async () => {
+  const db = autoDb({ candidates: [70] });
+  const created = [];
+  const summary = await createDinsidesShipmentOnArrival(70, { db, env: PROD, create: async (input) => { created.push(input.orderId); return { shipment: { codigo: 'K70' } }; } });
+  assert.deepEqual(summary, { created: 1, skipped: 0, failed: 0 });
+  assert.deepEqual(created, [70]);
+  const select = db.queries.find((entry) => /not \(o\.metadata \? 'dinsides'\)/.test(entry.sql));
+  assert.match(select.sql, /\$5::bigint is null or o\.id = \$5/);
+  assert.equal(select.params[4], 70);
+  const broken = { async query() { throw new Error('db caída'); } };
+  assert.equal(await createDinsidesShipmentOnArrival(71, { db: broken, env: PROD }), null);
+  const all = autoDb({ candidates: [] });
+  await autoCreateDinsidesShipments({ db: all, env: PROD });
+  assert.equal(all.queries.find((entry) => /not \(o\.metadata \? 'dinsides'\)/.test(entry.sql)).params[4], null, 'el worker mira todos');
+});
+
+test('al entrar el pedido: los avisos se registran y se pueden quitar', () => {
+  const off = onStoreOrderCreated(() => {});
+  assert.equal(typeof off, 'function');
+  assert.equal(off(), true);
 });
