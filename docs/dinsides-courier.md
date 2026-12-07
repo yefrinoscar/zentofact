@@ -42,6 +42,14 @@ sequenceDiagram
 
 Con «Envío automático» activo (Empresas → Canales → Dinsides, activo por defecto), nadie toca «Marcar listo»: al entrar a Zentofact un pedido pagado de la tienda web que la convención manda a Dinsides, se crea su envío en el acto (`onStoreOrderCreated` en `upsertStoreOrder`, después del commit; sirve igual para el poller de Medusa y el API de tiendas) y el pedido queda Confirmado / listo para enviar. Dinsides lo recoge el día de reparto según el corte del turno.
 
+El pedido llega a Zentofact en segundos porque limbo.pe avisa al pagarse: el suscriptor `order-paid-zentofact` (en `order.placed` y `payment.captured`) firma un `POST /hooks/medusa/:accountId` con Standard Webhooks y Zentofact hace en el acto la lectura de la tienda que el poller hace cada 60 s (`medusa/hook.js`). El aviso no trae datos del pedido, así que un aviso falso o perdido no cambia nada: a lo más se lee la tienda una vez más o se espera al poller. En local, de la compra al envío Dinsides: 2,2 s.
+
+| Variable | Dónde | Valor |
+|---|---|---|
+| `MEDUSA_HOOK_SECRET` | Zentofact (`zentofact-api`) | `whsec_…`. Sin ella la ruta responde 404 |
+| `ZENTOFACT_HOOK_SECRET` | limbo.pe (Medusa) | El mismo `whsec_…` |
+| `ZENTOFACT_HOOK_URL` | limbo.pe (Medusa) | `https://<api de Zentofact>/hooks/medusa/<id de la cuenta de la tienda>` |
+
 El worker `dinsides-automatico` (cada 5 min) es la red de seguridad: reintenta errores pasajeros y toma pedidos que entraron con el proceso reiniciándose. Los dos usan el lock del pedido y la misma Idempotency-Key, así que no hay envíos dobles.
 
 - Solo pedidos que llegaron a Zentofact desde `auto_create_since` (cuando se activó): los pendientes que ya había no se tocan. Nunca uno que ya tuvo envío (si el operador lo anuló, decide él) ni uno retenido por reembolso.

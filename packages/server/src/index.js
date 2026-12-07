@@ -111,6 +111,7 @@ const { combineFalabellaManifestPdfDocuments } = await import('./falabella-manif
 const manifestJobs = await import('./falabella-manifest-jobs.js');
 const { redactRequestPath } = await import('./request-log.js');
 const { createIntegrationApp } = await import('./integration/app.js');
+const { registerMedusaHook } = await import('./medusa/hook.js');
 const integrationWorkers = await import('./integration/workers.js');
 const storeFulfillment = await import('./integration/store-fulfillment.js');
 const storeOrders = await import('./integration/store-orders.js');
@@ -197,6 +198,8 @@ app.get('/integrations/mercado-libre/callback', async (c) => {
 // la sesión web. Va antes del guard de sesión (no está en PROTECTED_PATHS) y
 // antes del fallback SPA de SERVE_WEB.
 app.route('/api/v1', createIntegrationApp());
+// Aviso firmado de la tienda Medusa al pagar un pedido: lo lee en el acto (sin sesión).
+registerMedusaHook(app);
 
 // Guard: exige sesión solo en las rutas protegidas del API (login/estáticos quedan públicos).
 app.use('*', requireAuth());
