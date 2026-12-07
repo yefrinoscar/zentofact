@@ -788,7 +788,12 @@ async function syncAccountStatuses(db, row, deps) {
     const shipment = shipmentState(order);
     const estado = states.get(shipment.codigo);
     if (!estado || estado === shipment.estado) continue;
-    const result = await applyDinsidesState(db, order, estado, 'dinsides', deps);
+    // El listado trae solo el estado actual; el detalle trae las horas reales.
+    const remoteTimeline = await Promise.resolve()
+      .then(() => client.consultarEnvio(shipment.codigo))
+      .then((remote) => remote?.linea_de_tiempo)
+      .catch(() => null);
+    const result = await applyDinsidesState(db, order, estado, 'dinsides', deps, { remoteTimeline });
     updated += 1;
     advanced += result.advanced;
   }
@@ -801,10 +806,19 @@ async function syncAccountStatuses(db, row, deps) {
  * (en_ruta → Enviado, entregado/recogido → Entregado). Común a la
  * sincronización real y al simulador de modo prueba.
  */
-export async function applyDinsidesState(db, order, estado, fuente, deps = {}, { markedBy, actor } = {}) {
+export async function applyDinsidesState(db, order, estado, fuente, deps = {}, { markedBy, actor, remoteTimeline } = {}) {
   const shipment = shipmentState(order);
   const now = (deps.now?.() || new Date()).toISOString();
-  const entry = timelineEntry(estado, now, fuente);
+  // Con la línea de tiempo de Dinsides se guardan sus horas reales (y los estados
+  // intermedios que no vimos); sin ella, la hora de la lectura.
+  const known = new Set(timelineOf(shipment).map((item) => `${item.estado}|${item.en}`));
+  const remote = (Array.isArray(remoteTimeline) ? remoteTimeline : [])
+    .filter((item) => item?.estado && item?.fecha)
+    .map((item) => timelineEntry(item.estado, item.fecha, fuente));
+  const lastRemote = [...remote].reverse().find((item) => item.estado === estado);
+  const estadoEn = lastRemote?.en || now;
+  const fresh = remote.filter((item) => !known.has(`${item.estado}|${item.en}`));
+  const entries = lastRemote ? fresh : [...fresh, timelineEntry(estado, now, fuente)];
   await db.query(
     `update orders set metadata = jsonb_set(
        metadata, '{dinsides}',
@@ -812,9 +826,9 @@ export async function applyDinsidesState(db, order, estado, fuente, deps = {}, {
          || jsonb_build_object('estados', coalesce(metadata->'dinsides'->'estados', '[]'::jsonb) || $3::jsonb)
      ), updated_at=now()
      where id=$1`,
-    [order.id, JSON.stringify({ estado, estadoEn: now }), JSON.stringify([entry])],
+    [order.id, JSON.stringify({ estado, estadoEn }), JSON.stringify(entries)],
   );
-  await recordEvent(db, order.id, 'order.dinsides_state', `dinsides.state:${shipment.codigo}:${estado}:${now}`, actor || null, {
+  await recordEvent(db, order.id, 'order.dinsides_state', `dinsides.state:${shipment.codigo}:${estado}:${estadoEn}`, actor || null, {
     codigo: shipment.codigo,
     estado,
     anterior: shipment.estado,
@@ -842,7 +856,7 @@ export async function applyDinsidesState(db, order, estado, fuente, deps = {}, {
     }
   }
   return {
-    shipment: { ...shipment, estado, estadoEn: now, estados: [...timelineOf(shipment), entry] },
+    shipment: { ...shipment, estado, estadoEn, estados: [...timelineOf(shipment), ...entries] },
     advanced,
     fulfillmentStatus,
   };

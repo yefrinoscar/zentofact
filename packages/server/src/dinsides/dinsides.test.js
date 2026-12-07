@@ -531,6 +531,46 @@ test('línea de tiempo: la sincronización anexa cada cambio con fuente dinsides
   assert.equal(JSON.parse(event.params[4]).fuente, 'dinsides');
 });
 
+test('línea de tiempo: la sincronización guarda las horas reales de Dinsides y los estados intermedios', async () => {
+  const known = { estado: 'registrado', en: '2026-12-04T19:21:48-05:00', fuente: 'dinsides' };
+  const orders = [{ id: 1, fulfillment_status: 'shipped', metadata: { dinsides: { codigo: 'E0FVXW', estado: 'en_ruta', estados: [known] } } }];
+  const db = fakeDb({ account: accountDbRow({ mode: 'live' }), orders });
+  const consultas = [];
+  const { createClient } = fakeClient({
+    listarEnvios: async () => ({ datos: [{ codigo: 'E0FVXW', estado: 'entregado' }], siguiente_cursor: null }),
+    consultarEnvio: async (codigo) => {
+      consultas.push(codigo);
+      return remoteShipment({
+        estado: 'entregado',
+        linea_de_tiempo: [
+          { estado: 'registrado', fecha: '2026-12-04T19:21:48-05:00' },
+          { estado: 'en_preparacion', fecha: '2026-12-05T06:51:58-05:00' },
+          { estado: 'entregado', fecha: '2026-12-05T15:51:21-05:00' },
+        ],
+      });
+    },
+  });
+  await syncDinsidesStatuses({ db, createClient, env: ENV, now: () => NOW, markStep: async () => ({}) });
+  assert.deepEqual(consultas, ['E0FVXW']);
+  const [update] = stateUpdates(db);
+  assert.deepEqual(JSON.parse(update.params[1]), { estado: 'entregado', estadoEn: '2026-12-05T15:51:21-05:00' });
+  assert.deepEqual(JSON.parse(update.params[2]), [
+    { estado: 'en_preparacion', en: '2026-12-05T06:51:58-05:00', fuente: 'dinsides' },
+    { estado: 'entregado', en: '2026-12-05T15:51:21-05:00', fuente: 'dinsides' },
+  ]);
+});
+
+test('línea de tiempo: si el detalle falla, la sincronización usa la hora de la lectura', async () => {
+  const orders = [{ id: 1, fulfillment_status: 'ready_to_ship', metadata: { dinsides: { codigo: 'AAA111', estado: 'registrado' } } }];
+  const db = fakeDb({ account: accountDbRow({ mode: 'live' }), orders });
+  const { createClient } = fakeClient({
+    listarEnvios: async () => ({ datos: [{ codigo: 'AAA111', estado: 'en_ruta' }], siguiente_cursor: null }),
+    consultarEnvio: async () => { throw new Error('timeout'); },
+  });
+  await syncDinsidesStatuses({ db, createClient, env: ENV, now: () => NOW, markStep: async () => ({}) });
+  assert.deepEqual(JSON.parse(stateUpdates(db)[0].params[2]), [{ estado: 'en_ruta', en: NOW_ISO, fuente: 'dinsides' }]);
+});
+
 // ── Simulador (modo prueba) ──
 
 function testShipmentOrder(fulfillment_status, dinsides = {}) {
