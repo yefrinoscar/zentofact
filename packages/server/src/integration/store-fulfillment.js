@@ -78,7 +78,12 @@ export function planStoreStep(order, input = {}, now = new Date()) {
     step,
     target,
     alreadyDone: false,
-    orderStatus: step === 'deliver' ? 'completed' : step === 'confirm' ? 'confirmed' : order.order_status,
+    // «Marcar listo» desde un pedido nuevo también lo confirma (un solo paso).
+    orderStatus: step === 'deliver'
+      ? 'completed'
+      : STATUS_RANK[current] < STATUS_RANK.preparing && ['new', 'pending', ''].includes(String(order.order_status || ''))
+        ? 'confirmed'
+        : order.order_status,
     storeFulfillment: progress,
   };
 }

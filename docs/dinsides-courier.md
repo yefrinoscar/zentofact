@@ -1,0 +1,124 @@
+# Courier Dinsides
+
+Zentofact crea los envíos de Dinsides de los pedidos de la tienda web (limbo.pe), imprime su etiqueta y sigue su estado. Usa la [API para tiendas de Dinsides](https://dinsides.com/api) (`https://api-tiendas.dinsides.com/v1`) con la clave de API de la empresa. Es courier: Dinsides recoge en el almacén de la empresa. FULL (stock en el almacén de Dinsides) no está implementado; la cuenta de LIMBO tampoco lo tiene habilitado.
+
+## Flujo
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant T as limbo.pe (Medusa)
+  participant Z as Zentofact
+  participant O as Operador (Bandeja)
+  participant D as Dinsides
+
+  T->>Z: Pedido pagado (poller Medusa / API de tienda)
+  Z->>Z: Convención de envío: productos Courier + Lima + courier de Lima de la tienda = Dinsides
+  O->>Z: «Dinsides» en la fila del pedido (solo si la convención lo manda a Dinsides)
+  Z->>D: POST /envios/validar (sin crear nada)
+  D-->>Z: válido, precio, fecha y turno finales
+  Z-->>O: Diálogo: distrito, dirección, fecha, turno, tamaño y costo
+  O->>Z: Crear envío
+  Z->>D: POST /envios + Idempotency-Key zf-dinsides-<pedido>-<intento>
+  D-->>Z: código (K7M2QX / TEST-…)
+  Z->>Z: orders.metadata.dinsides + shipping.carrier = dinsides
+  O->>Z: Etiqueta
+  Z->>D: GET /envios/{codigo}/etiqueta (PDF)
+  loop cada 10 min (solo cuentas live)
+    Z->>D: GET /envios?desde&hasta (últimos 30 días)
+    D-->>Z: estados
+    Z->>Z: en_ruta → Enviado · entregado → Entregado
+    Z->>T: outbox: fulfillment / shipment / delivered en Medusa
+  end
+```
+
+1. **Configurar** (Empresas → empresa → Canales → Courier → Dinsides): se pega la clave. Zentofact lee `GET /cuenta`, `GET /catalogos/distritos` y `GET /catalogos/motivos-anulacion` y exige una marca con escritura, una dirección de recojo con cobertura y el método `no_cobrar`. Se elige la dirección de recojo y el turno por defecto. Un switch pausa Dinsides sin borrar la clave.
+2. **Crear el envío** (Bandeja): el botón «Dinsides» aparece solo en los pedidos que la convención de envío manda a Dinsides (`shipping-courier.js`, ver *Tipo de envío* y *Courier de la tienda* en `CONTEXT.md`): todos sus productos son **Courier**, el destino es Lima o Callao y el courier de Lima de la tienda (Canales → tienda → Envío) es **Dinsides**, es decir `courierSuggestion = { carrier: 'dinsides', reason: 'courier' }`. Productos Express, pedidos que mezclan Courier y Express, productos sin Tipo de envío, provincia o una tienda con otro courier de Lima no muestran el botón, y el API rechaza el alta con el motivo. Además: envío a domicilio, antes de salir del almacén (`pending`, `preparing`, `ready_to_ship`), empresa con Dinsides activo y sin envío vigente. El diálogo valida con Dinsides cada vez que cambia una opción y muestra lo que se mandará y el costo. «Crear envío» se habilita solo si Dinsides lo valida.
+3. **Etiqueta**: el ícono de impresora junto al código descarga el PDF por el API de Zentofact, porque la URL de Dinsides exige la clave.
+4. **Anular**: ⋯ → «Anular envío Dinsides» con un motivo del catálogo. El pedido puede volver a crear un envío; el intento siguiente usa otra Idempotency-Key.
+5. **Estados**: el worker `dinsides-estados` (cada 10 min, con `INTEGRATION_WORKERS_ENABLED`) avanza el despacho de Zentofact con Dinsides como transportista y el código como seguimiento; de ahí el outbox actualiza Medusa como cualquier despacho. `rechazado` solo se guarda: lo resuelve el operador.
+
+## Asociar un envío existente
+
+Para envíos creados a mano en el portal de Dinsides (por ejemplo, el pedido L-BA7BSD enviado como `E0FVXW`): en el detalle del pedido, sección «Envío Dinsides» → «Asociar envío Dinsides», y se pega el código o el enlace `https://dinsides.com/seguimiento/<CODIGO>`.
+
+- Aparece en pedidos de la tienda web, no cancelados, de una empresa con Dinsides activo y sin envío vigente. No exige la convención Courier ni un paso de despacho: el envío ya existe.
+- `POST /logistics-inbox/:orderId/dinsides/link` lee `GET /envios/{codigo}` con el lock del pedido. Es solo lectura: funciona con una cuenta `live` sin `DINSIDES_ALLOW_LIVE_WRITES`. Con clave `dk_test_` Dinsides responde siempre 404, así que no se puede asociar en modo prueba.
+- Guarda `metadata.dinsides` con `asociado: true`, `asociadoEn/Por`, `trackingUrl` y la `linea_de_tiempo` de Dinsides como `estados` (fuente `dinsides`), pone `shipping.carrier = dinsides` y deja `order.dinsides_linked`.
+- Avanza el despacho como la sincronización: `en_ruta` → Enviado; `entregado`/`recogido` → Enviado y Entregado, con el código y el enlace de seguimiento (llegan a Medusa por el outbox). Si el despacho no avanza, la asociación queda y el error se muestra.
+- 409 si el pedido ya tiene otro envío vigente (anúlalo primero) o si el envío está anulado en Dinsides. El mismo código refresca el envío. Si `referencia_externa` no coincide con el número del pedido, se avisa sin bloquear.
+- Todos los envíos reales guardan `trackingUrl` (`https://dinsides.com/seguimiento/<CODIGO>`; los `TEST-…` no tienen): el detalle muestra «Ver seguimiento en Dinsides» y en la bandeja el código es el enlace.
+
+## Cuerpo del envío
+
+| Campo de Dinsides | Origen |
+|---|---|
+| `marca` | Marca con escritura de la cuenta (`M-…`) |
+| `referencia_externa` | Número público del pedido (`L-XXXXXX`); si no es ASCII válido, `ZF-<id>` |
+| `destinatario` | Destinatario del envío (o cliente) y celular de 9 dígitos sin `+51` |
+| `direccion.linea` | Dirección del pedido, o la que corrige el operador en el diálogo |
+| `direccion.distrito` | Distrito del pedido cruzado con el catálogo, sin tildes y con alias (Surco, SJL, VMT…). «Lima» a secas no se adivina: el operador lo elige |
+| `direccion.lat/lng` | Ubicación del pedido, si trae coordenadas dentro de Perú |
+| `servicio` | `entrega` |
+| `tamano` | `estandar` por defecto; `a4` (sobre) desde el diálogo |
+| `contenido` | «2× Producto, 1× Producto» (200 caracteres) |
+| `cobro` | `{ monto: 0, metodo: "no_cobrar" }`: limbo.pe ya cobró con tarjeta |
+| `fecha_envio` | Fecha prometida del pedido, nunca antes de hoy ni en domingo (hora Lima). Dinsides puede moverla por el corte del turno; el diálogo muestra la final |
+| `observaciones` | Referencia de la dirección |
+| `recojo` | Dirección de recojo (`D-…`) y turno elegidos |
+
+## Reglas de Dinsides comprobadas con la cuenta de LIMBO (modo prueba, 2026-12-05)
+
+- `fecha_envio` es **obligatorio** al crear y al validar, aunque la documentación lo trata como opcional.
+- `direccion.linea` necesita al menos 10 letras o números («Jr. Ica 330» no pasa).
+- Domingo: `422 VALOR_NO_PERMITIDO` («No hay reparto los domingos»).
+- `/cobertura` rechaza «Surco»; `/envios/validar` lo acepta. Zentofact siempre manda el nombre del catálogo.
+- Turnos de LIMBO: mañana con corte 23:00, tarde con corte 15:00.
+- Con `dk_test_`: el alta devuelve `TEST-XXXXXX`, la etiqueta es un PDF de muestra, la anulación es simulada y `GET /envios/{codigo}` responde siempre 404. Por eso el worker de estados salta las cuentas de prueba.
+- Las claves miden 64 caracteres. Una clave de otro largo es un error de copia; la API responde `401 NO_AUTENTICADO` igual para clave inválida, revocada o inexistente.
+
+## Seguridad y robustez
+
+- La clave se guarda cifrada (AES-256-GCM, `integration/crypto.js`) en `dinsides_accounts.api_key_encrypted`. Nunca vuelve al navegador ni a los logs: solo `dk_test_…abcd`. Los mensajes de error se limpian con `redactKey`.
+- Las llamadas a Dinsides salen solo del servidor, sin seguir redirecciones, con timeout de 20 s.
+- Alta y anulación toman un lock consultivo por pedido (`pg_try_advisory_lock`) y no bloquean la fila de `orders` durante la llamada.
+- Idempotencia: `zf-dinsides-<pedido>-<intento>` al crear y `zf-dinsides-anular-<código>` al anular. Si Dinsides responde `REFERENCIA_DUPLICADA` con `codigo_existente`, Zentofact adopta ese envío en vez de crear otro.
+- Cada alta y anulación deja un `order_event` (`order.dinsides_created`, `order.dinsides_cancelled`) con el usuario.
+
+## Modelo
+
+- `dinsides_accounts` (una fila por empresa): clave cifrada, pista, modo, marca, recojo, turno por defecto, `cuenta` (última lectura de `/cuenta` con los motivos de anulación), `districts`, `active`, última sincronización y último error.
+- `orders.metadata.dinsides`: `codigo`, `estado`, `modo`, `referenciaExterna`, `fechaEnvio`, `turno`, `precio`, `distrito`, `intento`, `trackingUrl`, `creadoEn/Por`, `asociado`, `asociadoEn/Por`, `anuladoEn`, `motivoAnulacion` e `historial` de envíos anulados. Índice `orders_dinsides_codigo_idx`.
+
+## Rutas del API de Zentofact
+
+| Ruta | Permiso |
+|---|---|
+| `GET/PUT/PATCH/DELETE /companies/:id/dinsides` | `companies` |
+| `GET /logistics-inbox/dinsides/accounts` | bandeja |
+| `POST /logistics-inbox/:orderId/dinsides/preview` | bandeja |
+| `POST /logistics-inbox/:orderId/dinsides` | bandeja |
+| `POST /logistics-inbox/:orderId/dinsides/cancel` | bandeja |
+| `POST /logistics-inbox/:orderId/dinsides/link` | bandeja |
+| `GET /logistics-inbox/:orderId/dinsides/label?formato=a4_6\|a4_9\|ticket` | bandeja |
+
+## Pendiente
+
+- Webhooks de Dinsides (`envio.estado_actualizado`): se configuran en su portal y requieren una URL pública firmada con `whsec_`. Hoy los estados llegan por lectura cada 10 min.
+- Provincia por Shalom (`servicio: agencia`): pide DNI, nombres, apellidos y una clave de recojo de 4 dígitos que el pedido de la tienda no trae.
+- Pasar a producción: clave `dk_live_` en la misma pantalla («Cambiar clave»).
+
+## Configuración automática en producción
+
+Además de la pantalla Empresas → Canales → Dinsides, la cuenta se configura sola al arrancar el API si existen estas variables (Railway, servicio `zentofact-api`):
+
+| Variable | Valor |
+|---|---|
+| `DINSIDES_API_KEY` | Clave `dk_live_…` (64 caracteres). Nunca en el repositorio |
+| `DINSIDES_COMPANY` | RUC o nombre comercial de la empresa (p. ej. `LIMBO`). Si el nombre coincide con varias empresas, usa el RUC |
+
+Valida la clave contra Dinsides, la guarda cifrada y no vuelve a llamar si la clave guardada es la misma (`dinsides/bootstrap.js`).
+
+## Seguro de envíos reales
+
+Con una clave `dk_live_`, crear o anular un envío solo se permite en producción (`RAILWAY_ENVIRONMENT_NAME=production`). En local y en el entorno de desarrollo se bloquea con `424 ENVIO_REAL_BLOQUEADO`; leer, validar y asociar envíos sí funciona. Para un envío real a propósito fuera de producción: `DINSIDES_ALLOW_LIVE_WRITES=true`.

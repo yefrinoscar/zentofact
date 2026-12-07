@@ -2075,6 +2075,7 @@ export async function runMigrations(pool: Pool): Promise<void> {
   await pool.query(SUNAT_LEDGER_DDL);
   await pool.query(STORE_INTEGRATION_DDL);
   await pool.query(MEDUSA_CHANNEL_DDL);
+  await pool.query(DINSIDES_COURIER_DDL);
   await pool.query(STORE_PROMISED_SHIPPING_BACKFILL);
 }
 
@@ -2148,6 +2149,35 @@ const MEDUSA_CHANNEL_DDL = `
     changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (channel_account_id, product_id)
   );
+`;
+
+// Courier Dinsides por empresa (docs/dinsides-courier.md). La clave de API
+// (`dk_live_…` / `dk_test_…`) se guarda cifrada con integration/crypto.js y
+// nunca vuelve al navegador. `cuenta` y `districts` son la última lectura de
+// GET /v1/cuenta y GET /v1/catalogos/distritos, sin secretos.
+const DINSIDES_COURIER_DDL = `
+  CREATE TABLE IF NOT EXISTS dinsides_accounts (
+    company_id INTEGER PRIMARY KEY REFERENCES companies(id) ON DELETE CASCADE,
+    api_key_encrypted TEXT NOT NULL,
+    key_hint TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK (mode IN ('test', 'live')),
+    brand_alias TEXT NOT NULL,
+    brand_name TEXT,
+    pickup_alias TEXT NOT NULL,
+    default_turno TEXT NOT NULL DEFAULT 'manana' CHECK (default_turno IN ('manana', 'tarde')),
+    cuenta JSONB NOT NULL DEFAULT '{}'::jsonb,
+    districts JSONB NOT NULL DEFAULT '[]'::jsonb,
+    active BOOLEAN NOT NULL DEFAULT TRUE,
+    last_status_sync_at TIMESTAMPTZ,
+    last_error TEXT,
+    last_error_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_by TEXT
+  );
+  CREATE INDEX IF NOT EXISTS orders_dinsides_codigo_idx
+    ON orders ((metadata->'dinsides'->>'codigo'))
+    WHERE metadata ? 'dinsides';
 `;
 
 // API de integración de tiendas (v1). Llaves por cuenta de canal, endpoints de
