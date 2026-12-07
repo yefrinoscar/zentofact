@@ -3,13 +3,17 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Loader2, PackageCheck, Truck } from 'lucide-react';
 import api from '../lib/api';
 import {
+  applyLogisticsReadyToInbox,
   nextStoreStep,
   STORE_SHIPPING_CARRIERS,
   storeShipInputError,
   storeStepSuccessCopy,
+  type LogisticsInboxSnapshot,
   type LogisticsOrderLike,
   type StoreStep,
 } from '../lib/logistics-inbox';
+import { courierSuggestionHint } from '../lib/product-shipping';
+import { dinsidesShipmentOf } from '../lib/dinsides';
 import { useOperatorSnackbar } from './OperatorSnackbar';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
@@ -58,6 +62,7 @@ export function StoreStepButton({
   const [trackingUrl, setTrackingUrl] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const next = nextStoreStep(order);
+  const courierHint = courierSuggestionHint(order.courierSuggestion);
 
   const mutation = useMutation({
     mutationFn: (input: { step: StoreStep; carrier?: string; trackingNumber?: string; trackingUrl?: string }) => (
@@ -67,12 +72,18 @@ export function StoreStepButton({
       setShipOpen(false);
       showSnackbar({ message: storeStepSuccessCopy(input.step, order), tone: 'success' });
       onDone?.({ step: input.step, fulfillmentStatus: result?.fulfillmentStatus });
+      // Como Falabella: al marcar listo sale de «Por preparar» en el acto y pasa a Confirmado.
+      if (input.step === 'ready') {
+        queryClient.setQueriesData<LogisticsInboxSnapshot>({ queryKey: ['logistics-inbox'] }, (current) => (
+          applyLogisticsReadyToInbox(current, [order.id])
+        ));
+      }
       void queryClient.invalidateQueries({ queryKey: ['logistics-inbox'] });
       void queryClient.invalidateQueries({ queryKey: ['managed-orders'] });
     },
     onError: (error, input) => {
       const message = (error as Error)?.message || 'No se pudo actualizar el pedido.';
-      if (input.step === 'ship') setFormError(message);
+      if (input.step === 'ship' && shipOpen) setFormError(message);
       else showSnackbar({ message, tone: 'error', duration: 8000 });
     },
   });
@@ -83,7 +94,19 @@ export function StoreStepButton({
 
   const run = () => {
     if (next.step === 'ship') {
-      setCarrier(String(order.shipping?.carrier || '').trim().toLowerCase());
+      // Con un envío de Dinsides vigente ya se sabe todo: transportista Dinsides y
+      // su código como seguimiento. Se marca directo, sin preguntar.
+      const dinsides = dinsidesShipmentOf(order);
+      if (dinsides && dinsides.estado !== 'anulado') {
+        mutation.mutate({ step: 'ship', carrier: 'dinsides', trackingNumber: dinsides.codigo });
+        return;
+      }
+      // Productos Express: sale con nuestra movilidad; no hay nada que preguntar.
+      if (order.courierSuggestion?.reason === 'express') {
+        mutation.mutate({ step: 'ship', carrier: 'nosotros' });
+        return;
+      }
+      setCarrier(String(order.shipping?.carrier || order.courierSuggestion?.carrier || '').trim().toLowerCase());
       setFormError(null);
       mutation.reset();
       setShipOpen(true);
@@ -147,6 +170,7 @@ export function StoreStepButton({
                   <option key={option.value} value={option.value}>{option.label}</option>
                 ))}
               </select>
+              {courierHint && <p className="text-xs text-muted-foreground">{courierHint}</p>}
             </div>
             <div className="grid gap-1.5">
               <Label htmlFor={`store-ship-tracking-${order.id}`}>Número de seguimiento</Label>

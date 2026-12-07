@@ -1,3 +1,5 @@
+import type { CourierSuggestion } from './product-shipping';
+
 export type LogisticsStage = 'pending' | 'ready' | 'shipped';
 /** limbo / reset filtran las tiendas web (canal external) por marca; manual es la venta en tienda. */
 export type LogisticsChannel = 'falabella' | 'ripley' | 'mercado_libre' | 'limbo' | 'reset' | 'manual';
@@ -41,6 +43,8 @@ export type LogisticsOrderLike = {
     storeCancellationHoldAt?: string | null;
   } | null;
   labelPrint?: { printCount?: number | null; lastPrintedAt?: string | null } | null;
+  /** Courier sugerido por la convención de envío (solo tiendas web). */
+  courierSuggestion?: CourierSuggestion | null;
 };
 
 export type StoreFulfillment = {
@@ -366,8 +370,10 @@ export function canConfirmStoreOrder(order: LogisticsOrderLike) {
   return isStoreApiOrder(order) && String(order.fulfillmentStatus || '') === 'pending';
 }
 
+/** Un solo paso, como «Marcar listo» de Falabella: confirma y deja el pedido listo para enviar. */
 export function canMarkStoreReady(order: LogisticsOrderLike) {
-  return isStoreApiOrder(order) && String(order.fulfillmentStatus || '') === 'preparing';
+  const status = String(order.fulfillmentStatus || '');
+  return isStoreApiOrder(order) && (status === 'pending' || status === 'preparing');
 }
 
 /** Solo los envíos pasan por "Enviado"; el recojo va de listo a recogido. */
@@ -384,7 +390,7 @@ export function canMarkStoreDelivered(order: LogisticsOrderLike) {
 export type StoreStep = 'confirm' | 'ready' | 'ship' | 'deliver';
 
 export function storeReadyLabel(order: LogisticsOrderLike) {
-  return isStorePickup(order) ? 'Listo para recoger' : 'Listo';
+  return isStorePickup(order) ? 'Listo para recoger' : 'Marcar listo';
 }
 
 export function storeDeliverLabel(order: LogisticsOrderLike) {
@@ -393,7 +399,6 @@ export function storeDeliverLabel(order: LogisticsOrderLike) {
 
 /** Siguiente paso del pedido web, o null si no queda ninguno en Zentofact. */
 export function nextStoreStep(order: LogisticsOrderLike): { step: StoreStep; label: string } | null {
-  if (canConfirmStoreOrder(order)) return { step: 'confirm', label: 'Confirmar' };
   if (canMarkStoreReady(order)) return { step: 'ready', label: storeReadyLabel(order) };
   if (canMarkStoreShipped(order)) return { step: 'ship', label: 'Enviado' };
   if (canMarkStoreDelivered(order)) return { step: 'deliver', label: storeDeliverLabel(order) };
@@ -638,7 +643,6 @@ export function logisticsFlowCopy(order: LogisticsOrderLike) {
     return 'Mercado Libre confirma el pago automáticamente. Espera a que Mercado Envíos habilite la etiqueta.';
   }
   if (isStoreApiOrder(order)) {
-    if (canConfirmStoreOrder(order)) return 'Pedido de la tienda web. Confírmalo para avisar al cliente que lo estás preparando.';
     if (canMarkStoreReady(order)) {
       return isStorePickup(order)
         ? 'Empaca el pedido y márcalo listo para recoger: la tienda avisa al cliente.'

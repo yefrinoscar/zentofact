@@ -294,16 +294,28 @@ test('auth: llave válida, entorno distinto, revocada, secreto incorrecto y cuen
   assert.throws(() => assertScope(['orders:read'], 'orders:write'), (error) => error.code === 'forbidden_scope');
 });
 
-test('plazo de despacho de la tienda: siguiente día hábil en Lima, a mediodía', () => {
+test('plazo de despacho de la tienda: siguiente día hábil (lun–sáb) en Lima, con corte a las 3:00 a. m.', () => {
   // Martes 1-dic 22:20 Lima (ya es miércoles en UTC) → miércoles 2-dic 12:00 Lima.
   assert.equal(storePromisedShippingAt('2026-12-02T03:20:19.691Z'), '2026-12-02T17:00:00.000Z');
-  // Viernes → lunes; sábado y domingo → lunes.
-  assert.equal(storePromisedShippingAt('2026-12-04T15:00:00.000Z'), '2026-12-07T17:00:00.000Z');
+  // Viernes → sábado (el sábado se despacha); sábado y domingo → lunes.
+  assert.equal(storePromisedShippingAt('2026-12-04T15:00:00.000Z'), '2026-12-05T17:00:00.000Z');
   assert.equal(storePromisedShippingAt('2026-12-05T15:00:00.000Z'), '2026-12-07T17:00:00.000Z');
   assert.equal(storePromisedShippingAt('2026-12-06T15:00:00.000Z'), '2026-12-07T17:00:00.000Z');
+  // Corte 3:00 a. m.: viernes 4-dic 00:08 Lima cuenta como jueves → sale el viernes 4-dic.
+  assert.equal(storePromisedShippingAt('2026-12-04T05:08:00.000Z'), '2026-12-04T17:00:00.000Z');
+  // 02:59 sigue siendo del día anterior; 03:00 ya es del día.
+  assert.equal(storePromisedShippingAt('2026-12-04T07:59:00.000Z'), '2026-12-04T17:00:00.000Z');
+  assert.equal(storePromisedShippingAt('2026-12-04T08:00:00.000Z'), '2026-12-05T17:00:00.000Z');
+  // Sábado 02:00 → sábado; sábado 03:00 en adelante → lunes.
+  assert.equal(storePromisedShippingAt('2026-12-05T07:00:00.000Z'), '2026-12-05T17:00:00.000Z');
+  assert.equal(storePromisedShippingAt('2026-12-05T08:00:00.000Z'), '2026-12-07T17:00:00.000Z');
+  // Domingo 02:00 (el domingo no se despacha) → lunes; lunes 02:00 → lunes.
+  assert.equal(storePromisedShippingAt('2026-12-07T07:00:00.000Z'), '2026-12-07T17:00:00.000Z');
+  assert.equal(storePromisedShippingAt('2026-12-06T07:00:00.000Z'), '2026-12-07T17:00:00.000Z');
   // Regla por tienda: 0 = mismo día, 2 = dos días hábiles.
   assert.equal(storePromisedShippingAt('2026-12-03T15:00:00.000Z', 0), '2026-12-03T17:00:00.000Z');
-  assert.equal(storePromisedShippingAt('2026-12-03T15:00:00.000Z', 2), '2026-12-07T17:00:00.000Z');
+  assert.equal(storePromisedShippingAt('2026-12-03T15:00:00.000Z', 2), '2026-12-05T17:00:00.000Z');
+  assert.equal(storePromisedShippingAt('2026-12-04T15:00:00.000Z', 2), '2026-12-07T17:00:00.000Z');
   assert.equal(storePromisedShippingAt(null), null);
   assert.equal(storePromisedShippingAt('no-fecha'), null);
   assert.equal(storeSettings({ settings: {} }).shipByBusinessDays, 1);
@@ -324,4 +336,43 @@ test('PUT de tienda sin fecha prometida: se deriva de la regla y respeta la ya g
     existing: { order_status: 'new', fulfillment_status: 'pending', promised_shipping_at: '2026-12-10T17:00:00.000Z' },
   });
   assert.equal(kept.promisedShippingAt, '2026-12-10T17:00:00.000Z');
+});
+
+test('PUT: un enlace de mapa o coordenadas en line2 se guarda entero como ubicación, no en la dirección', () => {
+  const mapLink = `https://www.google.com/maps/place/MARTHA+PATRICIA/@-12.1075875,-76.9441454,17z/data=${'!3m1!4b1'.repeat(60)}`;
+  assert.ok(mapLink.length > 300);
+  const withLink = sampleOrder({
+    fulfillment: { type: 'delivery', zone: 'lima', address: { recipient: 'Ana', line1: 'Calle 2 nro 139', line2: mapLink, district: 'La Molina', department: 'lima-metropolitana' } },
+  });
+  const { value } = validateStoreOrderPayload(withLink, 'order_loc');
+  assert.equal(value.fulfillment.address.line2, null);
+  assert.equal(value.fulfillment.address.location, mapLink);
+  const ingest = mapStoreOrderToIngest(value, { account: { id: 1, companyId: 1, settings: {} }, existing: null });
+  assert.equal(ingest.shipping.address, 'Calle 2 nro 139');
+  assert.equal(ingest.shipping.location, mapLink);
+
+  const coordinates = validateStoreOrderPayload(sampleOrder({
+    fulfillment: { type: 'delivery', zone: 'lima', address: { line1: 'Mz. M lote 28', line2: '-12.0464, -77.0428' } },
+  }), 'order_coords').value;
+  assert.equal(coordinates.fulfillment.address.location, '-12.0464, -77.0428');
+
+  const apartment = validateStoreOrderPayload(sampleOrder(), 'order_dpto').value;
+  assert.equal(apartment.fulfillment.address.line2, 'Dpto 4');
+  assert.equal(apartment.fulfillment.address.location, null);
+});
+
+test('marcar listo desde un pedido nuevo lo confirma en el mismo paso', () => {
+  const plan = planStoreStep(
+    { order_status: 'new', fulfillment_status: 'pending', shipping: { type: 'envio' }, metadata: {} },
+    { step: 'ready' },
+    new Date('2026-12-05T17:00:00Z'),
+  );
+  assert.equal(plan.target, 'ready_to_ship');
+  assert.equal(plan.orderStatus, 'confirmed');
+  assert.ok(plan.storeFulfillment.confirmedAt && plan.storeFulfillment.readyAt);
+  const already = planStoreStep(
+    { order_status: 'completed', fulfillment_status: 'preparing', shipping: { type: 'envio' }, metadata: {} },
+    { step: 'ready' },
+  );
+  assert.equal(already.orderStatus, 'completed');
 });

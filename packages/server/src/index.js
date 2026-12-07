@@ -117,6 +117,7 @@ const storeOrders = await import('./integration/store-orders.js');
 const integrationEvents = await import('./integration/events.js');
 const medusaAccounts = await import('./medusa/accounts.js');
 const medusaStock = await import('./medusa/stock.js');
+const dinsides = await import('./dinsides/service.js');
 
 const app = new Hono();
 
@@ -580,6 +581,50 @@ app.post('/logistics-inbox/:orderId/store-step', async (c) => {
   } catch (e) {
     return fail(c, e, 400, { operation: 'logistics.store-step' });
   }
+});
+
+// Courier Dinsides desde la bandeja: cuentas activas, validar, crear, anular y etiqueta.
+app.get('/logistics-inbox/dinsides/accounts', async (c) => {
+  try { return ok(c, { accounts: await dinsides.listDinsidesAccounts(core.pool) }); }
+  catch (e) { return fail(c, e, dinsidesStatus(e), { operation: 'dinsides.accounts' }); }
+});
+app.post('/logistics-inbox/:orderId/dinsides/preview', async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    return ok(c, await dinsides.previewDinsidesShipment({ ...body, orderId: c.req.param('orderId') }));
+  } catch (e) { return fail(c, e, dinsidesStatus(e), { operation: 'dinsides.preview' }); }
+});
+app.post('/logistics-inbox/:orderId/dinsides', async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    return ok(c, await dinsides.createDinsidesShipment({ ...body, orderId: c.req.param('orderId'), actor: actorOf(c) }), 201);
+  } catch (e) { return fail(c, e, dinsidesStatus(e), { operation: 'dinsides.create' }); }
+});
+app.post('/logistics-inbox/:orderId/dinsides/cancel', async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    return ok(c, await dinsides.cancelDinsidesShipment({ ...body, orderId: c.req.param('orderId'), actor: actorOf(c) }));
+  } catch (e) { return fail(c, e, dinsidesStatus(e), { operation: 'dinsides.cancel' }); }
+});
+// Asocia un envío creado fuera de Zentofact (portal de Dinsides): solo lee GET /envios/{codigo}.
+app.post('/logistics-inbox/:orderId/dinsides/link', async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    return ok(c, await dinsides.linkDinsidesShipment({ codigo: body.codigo, orderId: c.req.param('orderId'), actor: actorOf(c) }));
+  } catch (e) { return fail(c, e, dinsidesStatus(e), { operation: 'dinsides.link' }); }
+});
+// Solo modo prueba: Dinsides no devuelve estados de envíos TEST-…; se simulan para probar el flujo.
+app.post('/logistics-inbox/:orderId/dinsides/simulate', async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    return ok(c, await dinsides.simulateDinsidesState({ estado: body.estado, orderId: c.req.param('orderId'), actor: actorOf(c) }));
+  } catch (e) { return fail(c, e, dinsidesStatus(e), { operation: 'dinsides.simulate' }); }
+});
+app.get('/logistics-inbox/:orderId/dinsides/label', async (c) => {
+  try {
+    const label = await dinsides.dinsidesLabel({ orderId: c.req.param('orderId'), formato: c.req.query('formato') });
+    return ok(c, { base64: label.buffer.toString('base64'), filename: label.filename, mimeType: 'application/pdf' });
+  } catch (e) { return fail(c, e, dinsidesStatus(e), { operation: 'dinsides.label' }); }
 });
 
 // ── Conversaciones posventa de Mercado Libre (chat desde la bandeja) ──
@@ -1586,6 +1631,29 @@ app.post('/companies/:id/medusa-stores/:accountId/disconnect', requirePermission
   try { return ok(c, await medusaAccounts.disconnectMedusaStore(core.pool, c.req.param('id'), c.req.param('accountId'))); }
   catch (e) { return fail(c, e, medusaStatus(e)); }
 });
+// ── Courier Dinsides por empresa: clave cifrada, recojo y turno (docs/dinsides-courier.md) ──
+const dinsidesStatus = (e) => Number(e?.status) || (['DinsidesError', 'DinsidesApiError'].includes(e?.name) ? 400 : 500);
+const actorOf = (c) => { const user = c.get('user'); return user?.email || user?.name || null; };
+app.get('/companies/:id/dinsides', requirePermission('companies'), async (c) => {
+  try { return ok(c, { account: await dinsides.getDinsidesAccount(core.pool, c.req.param('id')) }); }
+  catch (e) { return fail(c, e, dinsidesStatus(e), { operation: 'dinsides.account' }); }
+});
+app.put('/companies/:id/dinsides', requirePermission('companies'), async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    return ok(c, { account: await dinsides.saveDinsidesAccount(core.pool, c.req.param('id'), { ...body, actor: actorOf(c) }) });
+  } catch (e) { return fail(c, e, dinsidesStatus(e), { operation: 'dinsides.save' }); }
+});
+app.patch('/companies/:id/dinsides', requirePermission('companies'), async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    return ok(c, { account: await dinsides.setDinsidesActive(core.pool, c.req.param('id'), body.active === true, actorOf(c)) });
+  } catch (e) { return fail(c, e, dinsidesStatus(e), { operation: 'dinsides.active' }); }
+});
+app.delete('/companies/:id/dinsides', requirePermission('companies'), async (c) => {
+  try { return ok(c, await dinsides.deleteDinsidesAccount(core.pool, c.req.param('id'))); }
+  catch (e) { return fail(c, e, dinsidesStatus(e), { operation: 'dinsides.delete' }); }
+});
 app.post('/companies/:id/test-sunat', requirePermission('companies'), async (c) => {
   try { const { environment } = await c.req.json(); return ok(c, await core.testSunatConnection(Number(c.req.param('id')), environment)); }
   catch (e) { return fail(c, e); }
@@ -2479,4 +2547,8 @@ serve({ fetch: app.fetch, port }, (info) => {
   stockJobs.startStockJobWorker();
   marketplaceMutationJobs.startMarketplaceMutationWorker();
   integrationWorkers.startIntegrationWorkers();
+  // Cuenta Dinsides desde DINSIDES_API_KEY + DINSIDES_COMPANY (docs/dinsides-courier.md).
+  import('./dinsides/bootstrap.js')
+    .then(({ bootstrapDinsidesFromEnv }) => bootstrapDinsidesFromEnv(core.pool))
+    .catch((e) => console.error('[dinsides] configuración automática falló:', e?.message || e));
 });

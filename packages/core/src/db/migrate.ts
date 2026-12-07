@@ -1231,6 +1231,17 @@ const DDL = `
     ON products(profit_owner)
     WHERE profit_owner IS NOT NULL;
 
+  -- Tipo de envío del Producto: courier (el courier de Lima de cada tienda,
+  -- p. ej. Dinsides en LIMBO) o express (Envío propio). Null: se elige al despachar.
+  ALTER TABLE products
+    ADD COLUMN IF NOT EXISTS shipping_type TEXT;
+  DO $$ BEGIN
+    ALTER TABLE products
+      ADD CONSTRAINT products_shipping_type_valid
+      CHECK (shipping_type IS NULL OR shipping_type IN ('courier', 'express'));
+  EXCEPTION WHEN duplicate_object THEN NULL;
+  END $$;
+
   -- Búsqueda operacional del catálogo. Trigram mantiene rápidas las búsquedas
   -- parciales por SKU/nombre cuando la tabla crece.
   CREATE EXTENSION IF NOT EXISTS pg_trgm;
@@ -2064,24 +2075,26 @@ export async function runMigrations(pool: Pool): Promise<void> {
   await pool.query(SUNAT_LEDGER_DDL);
   await pool.query(STORE_INTEGRATION_DDL);
   await pool.query(MEDUSA_CHANNEL_DDL);
+  await pool.query(DINSIDES_COURIER_DDL);
   await pool.query(STORE_PROMISED_SHIPPING_BACKFILL);
 }
 
 // Pedidos de tienda web (canal external) sin fecha prometida: la tienda no la
 // manda, así que se deriva con la misma regla que storePromisedShippingAt
-// (packages/server/src/integration/settings.js): N días hábiles (lun–vie, Lima)
+// (packages/server/src/integration/settings.js): N días hábiles (lun–sáb, Lima)
 // después de la compra según settings.shipByBusinessDays (por defecto 1), a
-// mediodía de Lima. Idempotente: solo toca filas con la fecha en null.
+// mediodía de Lima. Una compra antes de las 3:00 a. m. cuenta como del día
+// anterior (corte de Dinsides). Idempotente: solo toca filas con la fecha en null.
 const STORE_PROMISED_SHIPPING_BACKFILL = `
   UPDATE orders o
   SET promised_shipping_at = (
     SELECT (d::date + time '12:00') AT TIME ZONE 'America/Lima'
     FROM generate_series(
-      (o.ordered_at AT TIME ZONE 'America/Lima')::date + CASE WHEN rule.days = 0 THEN 0 ELSE 1 END,
-      (o.ordered_at AT TIME ZONE 'America/Lima')::date + 60,
+      (o.ordered_at AT TIME ZONE 'America/Lima' - interval '3 hours')::date + CASE WHEN rule.days = 0 THEN 0 ELSE 1 END,
+      (o.ordered_at AT TIME ZONE 'America/Lima' - interval '3 hours')::date + 60,
       interval '1 day'
     ) AS d
-    WHERE rule.days = 0 OR extract(isodow FROM d) < 6
+    WHERE rule.days = 0 OR extract(isodow FROM d) < 7
     ORDER BY d
     OFFSET greatest(rule.days, 1) - 1
     LIMIT 1
@@ -2136,6 +2149,35 @@ const MEDUSA_CHANNEL_DDL = `
     changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (channel_account_id, product_id)
   );
+`;
+
+// Courier Dinsides por empresa (docs/dinsides-courier.md). La clave de API
+// (`dk_live_…` / `dk_test_…`) se guarda cifrada con integration/crypto.js y
+// nunca vuelve al navegador. `cuenta` y `districts` son la última lectura de
+// GET /v1/cuenta y GET /v1/catalogos/distritos, sin secretos.
+const DINSIDES_COURIER_DDL = `
+  CREATE TABLE IF NOT EXISTS dinsides_accounts (
+    company_id INTEGER PRIMARY KEY REFERENCES companies(id) ON DELETE CASCADE,
+    api_key_encrypted TEXT NOT NULL,
+    key_hint TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK (mode IN ('test', 'live')),
+    brand_alias TEXT NOT NULL,
+    brand_name TEXT,
+    pickup_alias TEXT NOT NULL,
+    default_turno TEXT NOT NULL DEFAULT 'manana' CHECK (default_turno IN ('manana', 'tarde')),
+    cuenta JSONB NOT NULL DEFAULT '{}'::jsonb,
+    districts JSONB NOT NULL DEFAULT '[]'::jsonb,
+    active BOOLEAN NOT NULL DEFAULT TRUE,
+    last_status_sync_at TIMESTAMPTZ,
+    last_error TEXT,
+    last_error_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_by TEXT
+  );
+  CREATE INDEX IF NOT EXISTS orders_dinsides_codigo_idx
+    ON orders ((metadata->'dinsides'->>'codigo'))
+    WHERE metadata ? 'dinsides';
 `;
 
 // API de integración de tiendas (v1). Llaves por cuenta de canal, endpoints de

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2, MoreHorizontal } from 'lucide-react';
 import api from '@/lib/api';
 import { cn } from '@/lib/utils';
+import { STORE_COURIER_OPTIONS } from '@/lib/product-shipping';
 import {
   capabilitiesText,
   changeKeyLocation,
@@ -59,6 +60,20 @@ function IssuanceSelect({ value, disabled, onChange }: { value: IssuanceMode; di
       <SelectContent>
         <SelectItem value="on_request">{ISSUANCE_LABEL.on_request}</SelectItem>
         <SelectItem value="always">{ISSUANCE_LABEL.always}</SelectItem>
+      </SelectContent>
+    </Select>
+  );
+}
+
+function CourierSelect({ value, disabled, onChange }: { value: string | null; disabled?: boolean; onChange: (value: string | null) => void }) {
+  return (
+    <Select value={value || 'none'} disabled={disabled} onValueChange={(next) => onChange(next === 'none' ? null : next)}>
+      <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+      <SelectContent>
+        <SelectItem value="none">Sin sugerencia</SelectItem>
+        {STORE_COURIER_OPTIONS.map((option) => (
+          <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+        ))}
       </SelectContent>
     </Select>
   );
@@ -422,6 +437,32 @@ export function MedusaStoreDetail({ companyId, store, pollingEnabled }: { compan
                 aria-label="Nota de crédito automática al cancelar en la tienda"
               />
             </SettingRow>
+          </Section>
+        )}
+
+        {store.active && (
+          <Section title="Envío">
+            <p className="text-xs text-muted-foreground">
+              Courier con el que esta tienda despacha. Los productos Express salen con nuestra movilidad en Lima.
+            </p>
+            <div className="grid gap-3 md:grid-cols-2">
+              <label className="block text-sm">
+                <FieldLabel>Productos Courier en Lima</FieldLabel>
+                <CourierSelect
+                  value={store.shippingCouriers?.lima ?? null}
+                  disabled={busy}
+                  onChange={(lima) => update.mutate({ shippingCouriers: { lima, provincia: store.shippingCouriers?.provincia ?? null } })}
+                />
+              </label>
+              <label className="block text-sm">
+                <FieldLabel>Provincia</FieldLabel>
+                <CourierSelect
+                  value={store.shippingCouriers?.provincia ?? null}
+                  disabled={busy}
+                  onChange={(provincia) => update.mutate({ shippingCouriers: { lima: store.shippingCouriers?.lima ?? null, provincia } })}
+                />
+              </label>
+            </div>
           </Section>
         )}
 

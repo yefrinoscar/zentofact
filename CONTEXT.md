@@ -108,6 +108,14 @@ _Avoid_: Flag, tag, dueño, owner, seller
 Entrega con movilidad de la bodega. Se muestra como el repartidor Express y se guarda como `nosotros`.
 _Avoid_: Movilidad propia as stored id, Nosotros as label
 
+**Tipo de envío**:
+Lo que necesita un Producto para salir en Lima: Courier (el courier de Lima de cada tienda, como Dinsides en LIMBO) o Express (Envío propio). Si está vacío, el courier se elige al despachar. Es del Producto y no menciona tiendas.
+_Avoid_: courier del producto, Dinsides como tipo
+
+**Courier de la tienda**:
+Courier con el que una tienda web cumple los productos Courier en Lima y todo lo que va a provincia. Se configura en cada tienda (Empresas → Canales). Con el Tipo de envío del Producto, Zentofact sugiere el transportista al marcar Enviado. Al cliente se le muestra el plazo, no el courier.
+_Avoid_: courier global, transportista fijo
+
 **Zona de envío**:
 Grupo de distritos de Lima Metropolitana con un solo precio. El admin la nombra, le pone precio y le agrega distritos en Ajustes. Un distrito no puede estar en dos zonas. Por defecto son tres, repartidas por distancia a la bodega: Cerca, Media y Lejos.
 _Avoid_: tarifa zonal, tramo, rango de km

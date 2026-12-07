@@ -17,15 +17,19 @@ import {
   Clock3,
   Copy,
   Eye,
+  ExternalLink,
   FileText,
   Hash,
   IdCard,
   ImagePlus,
   LayoutList,
+  Link2,
   Loader2,
+  Mail,
   MapPin,
   MessageCircle,
   MoreHorizontal,
+  Navigation,
   Package,
   PackageCheck,
   Pencil,
@@ -61,9 +65,11 @@ import {
   type StatusTone,
   type TimelineGroup,
 } from '../components/order-detail/OrderDetailParts';
+import { DinsidesLinkSection, DinsidesTrackingSection } from '../components/order-detail/DinsidesTrackingSection';
+import { dinsidesShipmentOf, type DinsidesLinkResult } from '../lib/dinsides';
 import { BuyerConversation } from '../components/buyer-messages/BuyerConversation';
 import { QuantityTag } from '../components/QuantityTag';
-import { DeliveryTag, PaymentMethodTag } from '../components/payment-delivery-tags';
+import { PaymentDeliveryCell } from '../components/payment-delivery-tags';
 import { resolvedPaymentMethod } from '../lib/store-channel';
 import api from '../lib/api';
 import { cn } from '../lib/cn';
@@ -244,6 +250,7 @@ type ManagedOrder = {
     documentNumber?: string;
     documentType?: string;
     phone?: string;
+    email?: string;
     legalName?: string;
     address?: string;
   };
@@ -258,6 +265,7 @@ type ManagedOrder = {
     province?: string;
     department?: string;
     reference?: string;
+    location?: string;
     lat?: number;
     lng?: number;
     districtAmount?: number;
@@ -704,8 +712,66 @@ function customerDocumentLabel(customer?: ManagedOrder['customer']) {
   return [type, number].filter(Boolean).join(' ');
 }
 
+/** "lima-metropolitana" (slug de la tienda) → "Lima Metropolitana". */
+function placeLabel(value?: string) {
+  const text = String(value || '').trim();
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(text)) return text;
+  return text.split('-').map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
+}
+
 function shippingLocality(shipping?: ManagedOrder['shipping']) {
-  return [shipping?.district || shipping?.city, shipping?.region].filter(Boolean).join(' · ');
+  return [shipping?.district || shipping?.city, shipping?.region].filter(Boolean).map((value) => placeLabel(value)).join(' · ');
+}
+
+const MAP_URL_PATTERN = /https?:\/\/\S+/gi;
+const COORDINATES_PATTERN = /^-?\d{1,2}(?:\.\d+)?\s*,\s*-?\d{1,3}(?:\.\d+)?$/;
+
+/**
+ * Dirección legible y ubicación (enlace de mapa o coordenadas) por separado.
+ * Los pedidos de tienda ya guardados traen el enlace pegado a la dirección.
+ */
+function shippingAddressParts(shipping?: ManagedOrder['shipping']) {
+  const full = shippingAddress(shipping);
+  let location = String(shipping?.location || '').trim();
+  const links = full.match(MAP_URL_PATTERN) || [];
+  if (!location && links[0]) location = links[0];
+  const text = full
+    .replace(MAP_URL_PATTERN, '')
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part && part !== location)
+    .join(', ');
+  return { text, location };
+}
+
+function locationHref(location: string) {
+  if (/^https?:\/\//i.test(location)) return location;
+  if (COORDINATES_PATTERN.test(location)) return `https://www.google.com/maps?q=${encodeURIComponent(location.replace(/\s+/g, ''))}`;
+  return '';
+}
+
+function ShippingAddressRows({ shipping }: { shipping?: ManagedOrder['shipping'] }) {
+  const { text, location } = shippingAddressParts(shipping);
+  const locality = shippingLocality(shipping);
+  const href = location ? locationHref(location) : '';
+  return (
+    <>
+      <PropertyRow icon={<MapPin />} label="Dirección" align="start">
+        {text || <EmptyValue>Sin dirección</EmptyValue>}
+        {locality ? <span className="block text-xs text-muted-foreground">{locality}</span> : null}
+      </PropertyRow>
+      {location && (
+        <PropertyRow icon={<Navigation />} label="Ubicación">
+          {href ? (
+            <a href={href} target="_blank" rel="noreferrer" className="inline-flex max-w-full items-center gap-1 font-medium text-primary hover:underline">
+              <span className="truncate">{COORDINATES_PATTERN.test(location) ? location : 'Abrir en Google Maps'}</span>
+              <ExternalLink className="size-3.5 shrink-0" />
+            </a>
+          ) : location}
+        </PropertyRow>
+      )}
+    </>
+  );
 }
 
 function hasShippingDetails(order: ManagedOrder) {
@@ -812,6 +878,27 @@ function activityGroups(events: OrderEvent[], today = todayInLima()): TimelineGr
   return groups;
 }
 
+/** Parámetro de la URL que abre un pedido: `#/orders?pedido=123` (id) o `?pedido=L-BA7BSD` (número). */
+const ORDER_LINK_PARAM = 'pedido';
+
+function orderRefFromSearch(search: string) {
+  return String(new URLSearchParams(search).get(ORDER_LINK_PARAM) || '').trim().slice(0, 120);
+}
+
+/** Id interno del pedido; un número de pedido se busca por coincidencia exacta. */
+async function resolveLinkedOrderId(ref: string): Promise<number | null> {
+  if (/^\d+$/.test(ref)) return Number(ref) || null;
+  const result = await api.listManagedOrders({ search: ref, limit: 10 });
+  const match = managedOrderListRows<ManagedOrder>(result?.orders)
+    .find((order) => String(order.externalOrderNumber || '').toLowerCase() === ref.toLowerCase());
+  return match?.id ?? null;
+}
+
+/** Enlace absoluto que abre el pedido directamente en su panel. */
+export function orderDeepLink(orderId: number) {
+  return `${window.location.origin}${window.location.pathname}#/orders?${ORDER_LINK_PARAM}=${orderId}`;
+}
+
 function useCopied() {
   const [copied, setCopied] = useState(false);
   const copy = async (value: string) => {
@@ -834,6 +921,25 @@ function CopyIconButton({ value, label }: { value: string; label: string }) {
     >
       {copied ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
     </button>
+  );
+}
+
+/** Botón "Compartir" del panel: copia el enlace que abre este pedido. */
+function ShareOrderLinkButton({ orderId }: { orderId: number }) {
+  const { copied, copy } = useCopied();
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className="h-8 gap-1.5 px-2 text-muted-foreground"
+      title="Copiar enlace del pedido"
+      aria-label={copied ? 'Enlace copiado' : 'Compartir: copiar enlace del pedido'}
+      onClick={() => void copy(orderDeepLink(orderId))}
+    >
+      {copied ? <Check className="size-4 text-emerald-600" /> : <Link2 className="size-4" />}
+      <span className="hidden sm:inline" role="status">{copied ? 'Enlace copiado' : 'Compartir'}</span>
+    </Button>
   );
 }
 
@@ -1107,7 +1213,20 @@ export default function PedidosMulticanal() {
     }
   }, []);
 
-  const openDetail = useCallback(async (order: ManagedOrder, tab = 'products') => {
+  const openedOrderId = useRef<number | null>(null);
+
+  /** Refleja el pedido abierto en la URL para que el enlace se pueda compartir. */
+  const syncOrderParam = useCallback((orderId: number | null) => {
+    openedOrderId.current = orderId;
+    const params = new URLSearchParams(window.location.hash.split('?')[1] || '');
+    if (orderId) params.set(ORDER_LINK_PARAM, String(orderId));
+    else params.delete(ORDER_LINK_PARAM);
+    const search = params.toString();
+    navigate({ pathname: '/orders', search: search ? `?${search}` : '' }, { replace: true });
+  }, [navigate]);
+
+  const openDetail = useCallback(async (order: Pick<ManagedOrder, 'id'> & Partial<ManagedOrder>, tab = 'products') => {
+    syncOrderParam(order.id);
     setDetailTab(tab);
     setDetailOpen(true);
     setDetail(null);
@@ -1116,24 +1235,53 @@ export default function PedidosMulticanal() {
     setDetailError('');
     setDetailSaved(false);
     setDocumentTypeDraft(null);
-    const useRipleySandbox = order.channelCode === 'ripley'
-      && companies.find((company) => company.id === order.companyId)?.hasRipleySvcCredentials !== true;
+    const useRipleySandbox = (row: Partial<ManagedOrder>) => companies
+      .find((company) => company.id === row.companyId)?.hasRipleySvcCredentials !== true;
     setDetailLoading(true);
     try {
-      const [loadedDetail, logistics] = await Promise.all([
-        api.getManagedOrder(order.id),
-        order.channelCode === 'ripley'
-          ? loadRipleyLogistics(order, useRipleySandbox)
-          : Promise.resolve(null),
-      ]);
+      // Desde un enlace solo se conoce el id: el canal sale del detalle.
+      const [loadedDetail, logistics] = order.channelCode
+        ? await Promise.all([
+          api.getManagedOrder(order.id),
+          order.channelCode === 'ripley'
+            ? loadRipleyLogistics(order as ManagedOrder, useRipleySandbox(order))
+            : Promise.resolve(null),
+        ])
+        : await api.getManagedOrder(order.id).then(async (loaded: ManagedOrder) => [
+          loaded,
+          loaded.channelCode === 'ripley' ? await loadRipleyLogistics(loaded, useRipleySandbox(loaded)) : null,
+        ] as const);
       setDetail(loadedDetail);
       if (logistics) setRipleyLogistics(logistics);
     } catch (error: any) {
       setDetailOpen(false);
+      syncOrderParam(null);
     } finally {
       setDetailLoading(false);
     }
-  }, [companies, loadRipleyLogistics]);
+  }, [companies, loadRipleyLogistics, syncOrderParam]);
+
+  const closeDetail = useCallback(() => {
+    setDetailOpen(false);
+    syncOrderParam(null);
+  }, [syncOrderParam]);
+
+  // Enlace directo (`#/orders?pedido=123` o `?pedido=L-BA7BSD`): abre el panel del pedido al llegar.
+  const linkedOrderRef = orderRefFromSearch(location.search);
+  // Espera a las empresas: deciden si la logística Ripley usa credenciales reales.
+  const companiesReady = !companiesQuery.isPending;
+  useEffect(() => {
+    if (!linkedOrderRef || !companiesReady || String(openedOrderId.current) === linkedOrderRef) return;
+    let cancelled = false;
+    void resolveLinkedOrderId(linkedOrderRef)
+      .catch(() => null)
+      .then((id) => {
+        if (cancelled) return;
+        if (id) void openDetail({ id }, 'summary');
+        else syncOrderParam(null);
+      });
+    return () => { cancelled = true; };
+  }, [linkedOrderRef, companiesReady, openDetail, syncOrderParam]);
 
   const goToGenerateDocument = useCallback((order: ManagedOrder) => {
     setDetailTab('summary');
@@ -1416,6 +1564,20 @@ export default function PedidosMulticanal() {
     },
   });
 
+  /** Tras asociar un envío del portal de Dinsides: aviso, recarga del detalle y de las listas. */
+  const onDinsidesLinked = async (result: DinsidesLinkResult) => {
+    setSuccessMessage(`Envío Dinsides ${result.shipment.codigo} asociado.`);
+    const warnings = [result.mismatch, result.advanceError ? `El despacho no avanzó: ${result.advanceError}` : null].filter(Boolean);
+    setDetailError(warnings.join(' '));
+    await Promise.all([
+      ...['managed-orders', 'managed-order-sales-pulse', 'logistics-inbox'].map((key) =>
+        queryClient.invalidateQueries({ queryKey: [key] })),
+      latestDetail.current?.id === result.orderId ? refreshDetailWhenIdle(result.orderId).catch(() => {
+        setDetailError('El envío quedó asociado. Vuelve a abrir el detalle para actualizarlo.');
+      }) : Promise.resolve(),
+    ]);
+  };
+
   const dateMutation = useMutation({
     mutationFn: (input: { id: number; date: string }) => api.updateManagedOrderDate(input.id, input.date),
     onSuccess: (updated) => {
@@ -1479,23 +1641,13 @@ export default function PedidosMulticanal() {
     {
       id: 'payment',
       header: 'Pago y entrega',
-      size: 132,
+      size: 150,
       cell: ({ row }) => {
         if (!isOwnStoreChannel(row.original.channelCode)) return null;
         const resolvedMethod = resolvedPaymentMethod(row.original);
         const method = resolvedMethod ? paymentMethodLabel(row.original) : '';
         const delivery = deliveryLabel(row.original);
-        return (
-          <div className="flex min-w-0 flex-col items-start gap-1">
-            <PaymentMethodTag
-              method={resolvedMethod}
-              label={method || <span className="font-medium normal-case text-muted-foreground">Sin método</span>}
-            />
-            <DeliveryTag
-              label={deliveryShowsAsTag(delivery) ? delivery : <span className="font-medium normal-case text-muted-foreground">Sin entrega</span>}
-            />
-          </div>
-        );
+        return <PaymentDeliveryCell method={resolvedMethod} methodLabel={method} delivery={deliveryShowsAsTag(delivery) ? delivery : ''} />;
       },
     },
     {
@@ -1719,7 +1871,7 @@ export default function PedidosMulticanal() {
         )}
       />
 
-      <Sheet open={detailOpen} onOpenChange={setDetailOpen}>
+      <Sheet open={detailOpen} onOpenChange={(open) => { if (!open) closeDetail(); }}>
         <SheetContent
           showCloseButton={false}
           className="gap-0 overflow-hidden border-l border-border/70 p-0 sm:max-w-[44rem]"
@@ -1749,7 +1901,8 @@ export default function PedidosMulticanal() {
                   {detailSaving.length ? <span className="ml-1 inline-flex items-center gap-1.5" role="status"><Loader2 className="size-3 animate-spin motion-reduce:animate-none" /> Guardando</span> : null}
                   {!detailSaving.length && detailSaved ? <span className="ml-1 inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400" role="status"><CheckCircle2 className="size-3" /> Guardado</span> : null}
                 </div>
-                <div className="flex items-center">
+                <div className="flex items-center gap-0.5">
+                  <ShareOrderLinkButton orderId={detail.id} />
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button type="button" variant="ghost" size="icon-sm" className="size-8 text-muted-foreground" aria-label="Más acciones" title="Más acciones">
@@ -1761,6 +1914,7 @@ export default function PedidosMulticanal() {
                       {isAdmin && <DropdownMenuItem onClick={() => { dateMutation.reset(); setDateOrder(detail); }}><CalendarDays /> Cambiar fecha de registro</DropdownMenuItem>}
                       {detail.documentRequirement !== 'disabled' && <DropdownMenuItem onClick={() => focusDetailSection('order-document')}><FileText /> Ver comprobante</DropdownMenuItem>}
                       <DropdownMenuItem onClick={() => void navigator.clipboard.writeText(detail.externalOrderNumber)}><Copy /> Copiar número</DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => void navigator.clipboard.writeText(orderDeepLink(detail.id)).then(() => setSuccessMessage('Enlace del pedido copiado.'))}><Link2 /> Copiar enlace</DropdownMenuItem>
                       {canCancelOrders && canCancelManualOrder(detail) && (
                         <>
                           <DropdownMenuSeparator />
@@ -1771,7 +1925,7 @@ export default function PedidosMulticanal() {
                       )}
                     </DropdownMenuContent>
                   </DropdownMenu>
-                  <Button type="button" variant="ghost" size="icon-sm" className="size-8 text-muted-foreground" aria-label="Cerrar" title="Cerrar" onClick={() => setDetailOpen(false)}>
+                  <Button type="button" variant="ghost" size="icon-sm" className="size-8 text-muted-foreground" aria-label="Cerrar" title="Cerrar" onClick={closeDetail}>
                     <X className="size-4" />
                   </Button>
                 </div>
@@ -1958,6 +2112,9 @@ export default function PedidosMulticanal() {
                           saving={detailSaving.includes('customerPhone')}
                           onSave={(value) => void saveSaleField('customerPhone', { customerPhone: value })}
                         />
+                        {!draft && detail.customer?.email ? (
+                          <PropertyRow icon={<Mail />} label="Correo"><CopyableValue value={detail.customer.email} className="font-sans text-sm" /></PropertyRow>
+                        ) : null}
                       </PropertySection>
                     )}
 
@@ -2039,17 +2196,11 @@ export default function PedidosMulticanal() {
                           {detail.customer?.name || <EmptyValue>Sin nombre</EmptyValue>}
                           {detail.customer?.documentNumber ? <span className="text-muted-foreground tabular-nums"> · DNI {detail.customer.documentNumber}</span> : null}
                         </PropertyRow>
-                        <PropertyRow icon={<MapPin />} label="Dirección" align="start">
-                          {shippingAddress(detail.shipping) || <EmptyValue>Sin dirección</EmptyValue>}
-                          {shippingLocality(detail.shipping) ? <span className="block text-xs text-muted-foreground">{shippingLocality(detail.shipping)}</span> : null}
-                        </PropertyRow>
+                        <ShippingAddressRows shipping={detail.shipping} />
                       </PropertySection>
                     ) : detail.channelCode !== 'ripley' && hasShippingDetails(detail) ? (
                       <PropertySection title="Envío">
-                        <PropertyRow icon={<MapPin />} label="Dirección" align="start">
-                          {shippingAddress(detail.shipping) || <EmptyValue>Sin dirección</EmptyValue>}
-                          {shippingLocality(detail.shipping) ? <span className="block text-xs text-muted-foreground">{shippingLocality(detail.shipping)}</span> : null}
-                        </PropertyRow>
+                        <ShippingAddressRows shipping={detail.shipping} />
                         {detail.shipping?.reference && <PropertyRow icon={<StickyNote />} label="Referencia">{detail.shipping.reference}</PropertyRow>}
                         <PropertyRow icon={<Signpost />} label="Transportista">{deliveryShowsAsTag(deliveryLabel(detail)) ? deliveryLabel(detail) : <EmptyValue />}</PropertyRow>
                         {detail.shipping?.trackingCode && <PropertyRow icon={<Hash />} label="Seguimiento"><CopyableValue value={detail.shipping.trackingCode} /></PropertyRow>}
@@ -2061,6 +2212,20 @@ export default function PedidosMulticanal() {
                         )}
                       </PropertySection>
                     ) : null}
+
+                    {(() => {
+                      const dinsides = dinsidesShipmentOf(detail);
+                      return dinsides ? (
+                        <DinsidesTrackingSection
+                          orderId={detail.id}
+                          shipment={dinsides}
+                          renderCode={(code) => <CopyableValue value={code} />}
+                          onError={setDetailError}
+                        />
+                      ) : (
+                        <DinsidesLinkSection order={detail} onLinked={onDinsidesLinked} />
+                      );
+                    })()}
 
                     {detail.channelCode === 'ripley' && (
                       <PropertySection

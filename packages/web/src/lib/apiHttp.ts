@@ -1,5 +1,6 @@
 // Cliente HTTP del frontend web. Vite redirige el API al backend manteniendo
 // las cookies bajo el mismo origen del navegador.
+import type { DinsidesAccount, DinsidesInboxAccount, DinsidesLinkResult, DinsidesPreview, DinsidesSaveInput, DinsidesShipment, DinsidesShipmentOptions } from './dinsides';
 import type { MedusaConnectInput, MedusaProbe, MedusaStockPreview, MedusaStore, MedusaStorePatch, MedusaStoresResponse } from './medusa-stores';
 import { ApiError, apiErrorFromResponse } from './api-error';
 import { clearClientStorageOnLogout, forceReauthAndReload } from './clearClientStorage';
@@ -556,6 +557,22 @@ const apiHttp = {
       { method: 'POST', body: JSON.stringify(body) },
     );
   },
+  /** Courier Dinsides desde la bandeja (docs/dinsides-courier.md). */
+  listDinsidesInboxAccounts: () => req<{ accounts: DinsidesInboxAccount[] }>('/logistics-inbox/dinsides/accounts'),
+  previewDinsidesShipment: (orderId: number, options: DinsidesShipmentOptions = {}) =>
+    req<DinsidesPreview>(`/logistics-inbox/${encodeURIComponent(String(orderId))}/dinsides/preview`, { method: 'POST', body: JSON.stringify(options) }),
+  createDinsidesShipment: (orderId: number, options: DinsidesShipmentOptions = {}) =>
+    req<{ ok: boolean; orderId: number; shipment: DinsidesShipment; fulfillmentStatus?: string; readyError?: string | null }>(`/logistics-inbox/${encodeURIComponent(String(orderId))}/dinsides`, { method: 'POST', body: JSON.stringify(options) }),
+  cancelDinsidesShipment: (orderId: number, data: { motivo: string; detalle?: string }) =>
+    req<{ ok: boolean; orderId: number; shipment: DinsidesShipment }>(`/logistics-inbox/${encodeURIComponent(String(orderId))}/dinsides/cancel`, { method: 'POST', body: JSON.stringify(data) }),
+  /** Asocia un envío creado en el portal de Dinsides (código o enlace de seguimiento). */
+  linkDinsidesShipment: (orderId: number, codigo: string) =>
+    req<DinsidesLinkResult>(`/logistics-inbox/${encodeURIComponent(String(orderId))}/dinsides/link`, { method: 'POST', body: JSON.stringify({ codigo }) }),
+  /** Solo modo prueba: simula un estado de Dinsides y avanza el despacho como la sincronización real. */
+  simulateDinsidesState: (orderId: number, estado: 'en_ruta' | 'entregado' | 'rechazado') =>
+    req<{ ok: boolean; orderId: number; shipment: DinsidesShipment; advanced: number; fulfillmentStatus?: string }>(`/logistics-inbox/${encodeURIComponent(String(orderId))}/dinsides/simulate`, { method: 'POST', body: JSON.stringify({ estado }) }),
+  dinsidesLabel: (orderId: number, formato: 'a4_6' | 'a4_9' | 'ticket' = 'a4_6') =>
+    req<{ base64: string; filename: string; mimeType: string }>(`/logistics-inbox/${encodeURIComponent(String(orderId))}/dinsides/label?formato=${formato}`),
   listManagedOrders: (filter: {
     companyId?: number;
     channelAccountId?: number;
@@ -820,6 +837,12 @@ const apiHttp = {
   mercadoLibreConnectUrl: (companyId: number) => `/integrations/mercado-libre/${companyId}/connect`,
   disconnectMercadoLibre: (companyId: number) => req(`/companies/${companyId}/mercado-libre/disconnect`, { method: 'POST' }),
   // Tiendas Medusa (Empresas → Canales)
+  getDinsidesAccount: (companyId: number) => req<{ account: DinsidesAccount | null }>(`/companies/${companyId}/dinsides`),
+  saveDinsidesAccount: (companyId: number, data: DinsidesSaveInput) =>
+    req<{ account: DinsidesAccount }>(`/companies/${companyId}/dinsides`, { method: 'PUT', body: JSON.stringify(data) }),
+  setDinsidesActive: (companyId: number, active: boolean) =>
+    req<{ account: DinsidesAccount }>(`/companies/${companyId}/dinsides`, { method: 'PATCH', body: JSON.stringify({ active }) }),
+  deleteDinsidesAccount: (companyId: number) => req<{ ok: boolean }>(`/companies/${companyId}/dinsides`, { method: 'DELETE' }),
   listMedusaStores: (companyId: number) => req<MedusaStoresResponse>(`/companies/${companyId}/medusa-stores`),
   testMedusaCredentials: (companyId: number, data: { backendUrl: string; apiKey: string }) =>
     req<MedusaProbe>(`/companies/${companyId}/medusa-stores/test`, { method: 'POST', body: JSON.stringify(data) }),

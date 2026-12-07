@@ -36,6 +36,15 @@ function text(value, max = 500) {
   return normalized ? normalized.slice(0, max) : null;
 }
 
+// Enlace de mapa o coordenadas ("-12.04, -77.04"): la tienda Medusa de Limbo
+// lo manda en address_2 ("Ubicación o coordenadas"). No es parte de la
+// dirección y un enlace de Google Maps supera con facilidad los 300 caracteres.
+const LOCATION_PATTERN = /^(?:https?:\/\/\S+|-?\d{1,2}(?:\.\d+)?\s*,\s*-?\d{1,3}(?:\.\d+)?)$/i;
+
+export function isLocationText(value) {
+  return LOCATION_PATTERN.test(String(value ?? '').trim());
+}
+
 function isoDate(value) {
   if (typeof value !== 'string' || !value.trim()) return null;
   const date = new Date(value);
@@ -190,7 +199,8 @@ export function validateStoreOrderPayload(body, externalIdInput, { allowZeroLine
         address: {
           recipient: text(address.recipient, 200),
           line1: text(address.line1, 300),
-          line2: text(address.line2, 300),
+          line2: isLocationText(address.line2) ? null : text(address.line2, 300),
+          location: text(address.location, 2000) || (isLocationText(address.line2) ? text(address.line2, 2000) : null),
           district: text(address.district, 120),
           department: text(address.department, 120),
           reference: text(address.reference, 300),
@@ -273,6 +283,7 @@ export function mapStoreOrderToIngest(value, { account, existing, productIdsBySk
       district: delivery ? address.district : null,
       region: delivery ? address.department : null,
       reference: delivery ? address.reference : null,
+      location: delivery ? address.location : null,
       phone: delivery ? address.phone : null,
       description: value.shipping.description,
     },
