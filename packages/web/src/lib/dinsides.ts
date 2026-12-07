@@ -24,6 +24,9 @@ export type DinsidesAccount = {
   districts: string[];
   cancelReasons: DinsidesReason[];
   active: boolean;
+  /** Crea el envío al entrar el pedido, sin «Marcar listo». */
+  autoCreate: boolean;
+  autoCreateSince: string | null;
   lastStatusSyncAt: string | null;
   lastError: string | null;
   lastErrorAt: string | null;
@@ -281,4 +284,11 @@ export function dinsidesKeyError(value: string) {
   if (/\s/.test(value.trim())) return 'La clave no lleva espacios. Cópiala de nuevo.';
   if (key.length !== 64) return `La clave de Dinsides mide 64 caracteres y esta mide ${key.length}. Cópiala completa con el botón de copiar del portal.`;
   return null;
+}
+
+/** Por qué el envío automático no creó el envío de este pedido (queda para «Marcar listo»), o null. */
+export function dinsidesAutoError(order: { metadata?: Record<string, any> | null }): string | null {
+  const auto = order?.metadata?.dinsidesAuto;
+  if (!auto || auto.final !== true || !auto.error) return null;
+  return String(auto.error);
 }

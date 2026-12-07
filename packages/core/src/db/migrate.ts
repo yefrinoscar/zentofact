@@ -2178,6 +2178,11 @@ const DINSIDES_COURIER_DDL = `
   CREATE INDEX IF NOT EXISTS orders_dinsides_codigo_idx
     ON orders ((metadata->'dinsides'->>'codigo'))
     WHERE metadata ? 'dinsides';
+  -- Envío automático: al entrar un pedido pagado que la convención manda a
+  -- Dinsides se crea su envío sin «Marcar listo». Solo para pedidos que llegan
+  -- desde auto_create_since (no toca los pendientes que ya había).
+  ALTER TABLE dinsides_accounts ADD COLUMN IF NOT EXISTS auto_create BOOLEAN NOT NULL DEFAULT TRUE;
+  ALTER TABLE dinsides_accounts ADD COLUMN IF NOT EXISTS auto_create_since TIMESTAMPTZ NOT NULL DEFAULT NOW();
 `;
 
 // API de integración de tiendas (v1). Llaves por cuenta de canal, endpoints de

@@ -842,6 +842,8 @@ const apiHttp = {
     req<{ account: DinsidesAccount }>(`/companies/${companyId}/dinsides`, { method: 'PUT', body: JSON.stringify(data) }),
   setDinsidesActive: (companyId: number, active: boolean) =>
     req<{ account: DinsidesAccount }>(`/companies/${companyId}/dinsides`, { method: 'PATCH', body: JSON.stringify({ active }) }),
+  setDinsidesAutoCreate: (companyId: number, autoCreate: boolean) =>
+    req<{ account: DinsidesAccount }>(`/companies/${companyId}/dinsides`, { method: 'PATCH', body: JSON.stringify({ autoCreate }) }),
   deleteDinsidesAccount: (companyId: number) => req<{ ok: boolean }>(`/companies/${companyId}/dinsides`, { method: 'DELETE' }),
   listMedusaStores: (companyId: number) => req<MedusaStoresResponse>(`/companies/${companyId}/medusa-stores`),
   testMedusaCredentials: (companyId: number, data: { backendUrl: string; apiKey: string }) =>

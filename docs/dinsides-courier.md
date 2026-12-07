@@ -36,7 +36,28 @@ sequenceDiagram
 2. **Crear el envío** (Bandeja): el botón «Dinsides» aparece solo en los pedidos que la convención de envío manda a Dinsides (`shipping-courier.js`, ver *Tipo de envío* y *Courier de la tienda* en `CONTEXT.md`): todos sus productos son **Courier**, el destino es Lima o Callao y el courier de Lima de la tienda (Canales → tienda → Envío) es **Dinsides**, es decir `courierSuggestion = { carrier: 'dinsides', reason: 'courier' }`. Productos Express, pedidos que mezclan Courier y Express, productos sin Tipo de envío, provincia o una tienda con otro courier de Lima no muestran el botón, y el API rechaza el alta con el motivo. Además: envío a domicilio, antes de salir del almacén (`pending`, `preparing`, `ready_to_ship`), empresa con Dinsides activo y sin envío vigente. El diálogo valida con Dinsides cada vez que cambia una opción y muestra lo que se mandará y el costo. «Crear envío» se habilita solo si Dinsides lo valida.
 3. **Etiqueta**: el ícono de impresora junto al código descarga el PDF por el API de Zentofact, porque la URL de Dinsides exige la clave.
 4. **Anular**: ⋯ → «Anular envío Dinsides» con un motivo del catálogo. El pedido puede volver a crear un envío; el intento siguiente usa otra Idempotency-Key.
-5. **Estados**: el worker `dinsides-estados` (cada 10 min, con `INTEGRATION_WORKERS_ENABLED`) avanza el despacho de Zentofact con Dinsides como transportista y el código como seguimiento; de ahí el outbox actualiza Medusa como cualquier despacho. `rechazado` solo se guarda: lo resuelve el operador.
+5. **Estados**: el worker `dinsides-estados` (cada 10 min, con `INTEGRATION_WORKERS_ENABLED`) avanza el despacho de Zentofact con Dinsides como transportista y el código como seguimiento; de ahí el outbox actualiza Medusa como cualquier despacho. Al ver un cambio lee el detalle del envío y guarda las horas reales de su línea de tiempo. `rechazado` solo se guarda: lo resuelve el operador.
+
+## Envío automático
+
+Con «Envío automático» activo (Empresas → Canales → Dinsides, activo por defecto), nadie toca «Marcar listo»: el worker `dinsides-automatico` (cada 60 s) crea el envío de cada pedido pagado de la tienda web que la convención manda a Dinsides, y el pedido queda Confirmado / listo para enviar. Dinsides lo recoge el día de reparto según el corte del turno.
+
+- Solo pedidos que llegaron a Zentofact desde `auto_create_since` (cuando se activó): los pendientes que ya había no se tocan. Nunca uno que ya tuvo envío (si el operador lo anuló, decide él) ni uno retenido por reembolso.
+- Datos incompletos (distrito, dirección) o fuera de la convención: no reintenta; el pedido queda en la bandeja con «Marcar listo» y el motivo en su tooltip (`metadata.dinsidesAuto`). Un error pasajero se reintenta hasta 3 veces. Una clave rechazada no gasta intentos.
+- Pedido cancelado con el envío todavía `registrado`: se anula en Dinsides con el motivo «POR TIENDA». Si Dinsides ya lo tiene (`en_preparacion` o después), queda para el operador.
+- Con clave `dk_live_` solo corre en producción, como cualquier alta real.
+
+## Lo que ve el cliente
+
+| Dinsides | Zentofact | limbo.pe |
+|---|---|---|
+| `registrado` | Listo para enviar | «Preparando tu pedido» con el número de guía y «Rastrear con el courier» (sin correo) |
+| `en_preparacion` o `en_ruta`, lo que llegue primero | Enviado | «En camino» y correo de envío con la guía |
+| `entregado` | Entregado | «Entregado» y su correo |
+
+`en_preparacion` llega cuando Dinsides ya tiene el paquete (≈07:00 del día de reparto). En 21 envíos reales de LIMBO, 10 pasaron de `en_preparacion` a `entregado` sin `en_ruta`. Un estado que retrocede (`en_ruta` → `en_preparacion`) no mueve el pedido atrás.
+
+Medusa solo acepta guías al marcar enviado, así que con `order.ready` Zentofact deja la guía en `metadata.zentofact_tracking` (`{ carrier, number, url }`) del pedido de Medusa y la página de seguimiento de limbo.pe la muestra hasta que el envío tenga la suya. Si el envío se anula se borra.
 
 ## Asociar un envío existente
 
@@ -94,7 +115,7 @@ Para envíos creados a mano en el portal de Dinsides (por ejemplo, el pedido L-B
 
 | Ruta | Permiso |
 |---|---|
-| `GET/PUT/PATCH/DELETE /companies/:id/dinsides` | `companies` |
+| `GET/PUT/PATCH/DELETE /companies/:id/dinsides` (PATCH: `active`, `autoCreate`) | `companies` |
 | `GET /logistics-inbox/dinsides/accounts` | bandeja |
 | `POST /logistics-inbox/:orderId/dinsides/preview` | bandeja |
 | `POST /logistics-inbox/:orderId/dinsides` | bandeja |

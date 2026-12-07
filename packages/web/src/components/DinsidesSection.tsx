@@ -128,9 +128,10 @@ function DinsidesAccountDetail({ companyId, account }: { companyId: number; acco
     void queryClient.invalidateQueries({ queryKey: ['dinsides-inbox-accounts'] });
   };
   const toggle = useMutation({ mutationFn: (active: boolean) => api.setDinsidesActive(companyId, active), onSuccess: refresh });
+  const toggleAuto = useMutation({ mutationFn: (autoCreate: boolean) => api.setDinsidesAutoCreate(companyId, autoCreate), onSuccess: refresh });
   const remove = useMutation({ mutationFn: () => api.deleteDinsidesAccount(companyId), onSuccess: refresh });
-  const busy = save.isPending || toggle.isPending || remove.isPending;
-  const error = save.error || toggle.error || remove.error;
+  const busy = save.isPending || toggle.isPending || toggleAuto.isPending || remove.isPending;
+  const error = save.error || toggle.error || toggleAuto.error || remove.error;
 
   const submitKey = () => {
     const problem = dinsidesKeyError(apiKey);
@@ -199,6 +200,21 @@ function DinsidesAccountDetail({ companyId, account }: { companyId: number; acco
           </div>
         </div>
       )}
+
+      <div className="flex items-start justify-between gap-4 border-t border-border pb-5 pt-4">
+        <div className="min-w-0">
+          <p className="text-sm font-medium" id={`dinsides-auto-${companyId}`}>Envío automático</p>
+          <p className="mt-0.5 text-sm text-muted-foreground">
+            Al entrar un pedido pagado Courier a Lima se crea su envío y queda listo para recoger. Si falta un dato, queda en la bandeja. Un pedido cancelado antes del recojo se anula en Dinsides.
+          </p>
+        </div>
+        <Switch
+          checked={account.autoCreate}
+          disabled={busy || !account.active}
+          onCheckedChange={(checked) => toggleAuto.mutate(checked)}
+          aria-labelledby={`dinsides-auto-${companyId}`}
+        />
+      </div>
 
       <div className="border-t border-border pb-5 pt-4">
         <p className="mb-3 text-xs font-medium uppercase tracking-wide text-muted-foreground">Recojo</p>
