@@ -18,7 +18,7 @@ function signed(body, { secret = SECRET, id = 'msg_1', timestamp = Math.floor(Da
 function appWith(env, polls) {
   const app = new Hono();
   const db = { async query() { return { rows: [] }; } };
-  registerMedusaHook(app, { db, env, syncEnabled: async () => true, poll: async (id) => { polls.push(id); return { created: 1 }; } });
+  registerMedusaHook(app, { db, env, syncEnabled: async () => true, listAccounts: async () => [4, 5], poll: async (id) => { polls.push(id); return { created: 1 }; } });
   return app;
 }
 
@@ -50,6 +50,10 @@ test('ruta: 202 y lee la tienda; firma mala 401; sin secreto 404', async () => {
   const junk = await app.request('/hooks/medusa/abc', { method: 'POST', body, headers: signed(body) });
   assert.equal(junk.status, 404);
   assert.deepEqual(polls, [7]);
+  const all = await app.request('/hooks/medusa', { method: 'POST', body, headers: signed(body) });
+  assert.equal(all.status, 202);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(polls, [7, 4, 5], 'sin id lee todas las tiendas activas');
 });
 
 test('lectura: si hay otra en curso reintenta; avisos durante una lectura se juntan en una más', async () => {

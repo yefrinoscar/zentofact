@@ -9,6 +9,7 @@
 
 import { verifyWebhookSignature } from '../integration/crypto.js';
 import { isMedusaSyncEnabled } from '../system-config.js';
+import { listActiveMedusaAccountIds } from './accounts.js';
 import { pollMedusaAccount } from './poller.js';
 
 const MAX_SKEW_SECONDS = 5 * 60;
@@ -66,11 +67,16 @@ export function requestMedusaPoll(accountId, deps = {}) {
   return state.promise;
 }
 
-/** Ruta pública POST /hooks/medusa/:accountId (sin sesión; la firma es la autorización). */
-export function registerMedusaHook(app, { db, env = process.env, poll, syncEnabled = isMedusaSyncEnabled } = {}) {
-  app.post('/hooks/medusa/:accountId', async (c) => {
-    const accountId = Number(c.req.param('accountId'));
-    if (!Number.isSafeInteger(accountId) || accountId <= 0) return c.json({ error: 'No encontrado' }, 404);
+/**
+ * Ruta pública POST /hooks/medusa[/:accountId] (sin sesión; la firma es la
+ * autorización). Sin id lee todas las tiendas Medusa activas: el secreto es
+ * uno solo y el aviso no trae datos, así que no hace falta saber cuál es.
+ */
+export function registerMedusaHook(app, { db, env = process.env, poll, syncEnabled = isMedusaSyncEnabled, listAccounts = listActiveMedusaAccountIds } = {}) {
+  const handler = async (c) => {
+    const param = c.req.param('accountId');
+    const accountId = param == null ? null : Number(param);
+    if (param != null && (!Number.isSafeInteger(accountId) || accountId <= 0)) return c.json({ error: 'No encontrado' }, 404);
     const body = await c.req.text();
     const problem = hookSignatureProblem({
       secret: String(env.MEDUSA_HOOK_SECRET || '').trim(),
@@ -83,11 +89,16 @@ export function registerMedusaHook(app, { db, env = process.env, poll, syncEnabl
     if (problem) return c.json({ error: 'Firma inválida' }, 401);
     const pool = db || (await import('@zentofact/core')).pool;
     if (!await syncEnabled(pool)) return c.json({ ok: true, skipped: 'sincronización apagada' }, 202);
-    requestMedusaPoll(accountId, { db: pool, poll })
-      .then((result) => {
-        if (result?.created || result?.error) log(`aviso de la tienda ${accountId}:`, JSON.stringify(result));
-      })
-      .catch((error) => log(`aviso de la tienda ${accountId} falló:`, error?.message || error));
+    const ids = accountId ? [accountId] : await listAccounts(pool);
+    for (const id of ids) {
+      requestMedusaPoll(id, { db: pool, poll })
+        .then((result) => {
+          if (result?.created || result?.error) log(`aviso de la tienda ${id}:`, JSON.stringify(result));
+        })
+        .catch((error) => log(`aviso de la tienda ${id} falló:`, error?.message || error));
+    }
     return c.json({ ok: true }, 202);
-  });
+  };
+  app.post('/hooks/medusa', handler);
+  app.post('/hooks/medusa/:accountId', handler);
 }
