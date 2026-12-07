@@ -106,6 +106,8 @@ function accountFromRow(row) {
     districts: Array.isArray(row.districts) ? row.districts : [],
     cancelReasons: Array.isArray(cuenta.motivos_anulacion) ? cuenta.motivos_anulacion : [],
     active: row.active === true,
+    autoCreate: row.auto_create !== false,
+    autoCreateSince: row.auto_create_since || null,
     lastStatusSyncAt: row.last_status_sync_at || null,
     lastError: row.last_error || null,
     lastErrorAt: row.last_error_at || null,
@@ -224,10 +226,26 @@ export async function saveDinsidesAccount(db, companyIdValue, input = {}, deps =
 }
 
 export async function setDinsidesActive(db, companyIdValue, active, actor = null) {
+  return setDinsidesOptions(db, companyIdValue, { active }, actor);
+}
+
+/**
+ * Pausa Dinsides (`active`) o el envío automático (`autoCreate`). Al volver a
+ * activar el automático solo cuenta para los pedidos que llegan desde ahora.
+ */
+export async function setDinsidesOptions(db, companyIdValue, options = {}, actor = null) {
   const companyId = parseId(companyIdValue, 'Empresa');
+  const active = typeof options.active === 'boolean' ? options.active : null;
+  const autoCreate = typeof options.autoCreate === 'boolean' ? options.autoCreate : null;
+  if (active === null && autoCreate === null) throw new DinsidesError('Indica active o autoCreate.');
   const row = (await db.query(
-    'update dinsides_accounts set active=$2, updated_at=now(), updated_by=$3 where company_id=$1 returning *',
-    [companyId, active === true, actor],
+    `update dinsides_accounts set
+       active = coalesce($2, active),
+       auto_create_since = case when $3 is true and not auto_create then now() else auto_create_since end,
+       auto_create = coalesce($3, auto_create),
+       updated_at = now(), updated_by = $4
+     where company_id=$1 returning *`,
+    [companyId, active, autoCreate, actor],
   )).rows[0];
   if (!row) throw new DinsidesError('La empresa no tiene Dinsides conectado.', 404);
   return accountFromRow(row);
@@ -788,7 +806,12 @@ async function syncAccountStatuses(db, row, deps) {
     const shipment = shipmentState(order);
     const estado = states.get(shipment.codigo);
     if (!estado || estado === shipment.estado) continue;
-    const result = await applyDinsidesState(db, order, estado, 'dinsides', deps);
+    // El listado trae solo el estado actual; el detalle trae las horas reales.
+    const remoteTimeline = await Promise.resolve()
+      .then(() => client.consultarEnvio(shipment.codigo))
+      .then((remote) => remote?.linea_de_tiempo)
+      .catch(() => null);
+    const result = await applyDinsidesState(db, order, estado, 'dinsides', deps, { remoteTimeline });
     updated += 1;
     advanced += result.advanced;
   }
@@ -801,10 +824,19 @@ async function syncAccountStatuses(db, row, deps) {
  * (en_ruta → Enviado, entregado/recogido → Entregado). Común a la
  * sincronización real y al simulador de modo prueba.
  */
-export async function applyDinsidesState(db, order, estado, fuente, deps = {}, { markedBy, actor } = {}) {
+export async function applyDinsidesState(db, order, estado, fuente, deps = {}, { markedBy, actor, remoteTimeline } = {}) {
   const shipment = shipmentState(order);
   const now = (deps.now?.() || new Date()).toISOString();
-  const entry = timelineEntry(estado, now, fuente);
+  // Con la línea de tiempo de Dinsides se guardan sus horas reales (y los estados
+  // intermedios que no vimos); sin ella, la hora de la lectura.
+  const known = new Set(timelineOf(shipment).map((item) => `${item.estado}|${item.en}`));
+  const remote = (Array.isArray(remoteTimeline) ? remoteTimeline : [])
+    .filter((item) => item?.estado && item?.fecha)
+    .map((item) => timelineEntry(item.estado, item.fecha, fuente));
+  const lastRemote = [...remote].reverse().find((item) => item.estado === estado);
+  const estadoEn = lastRemote?.en || now;
+  const fresh = remote.filter((item) => !known.has(`${item.estado}|${item.en}`));
+  const entries = lastRemote ? fresh : [...fresh, timelineEntry(estado, now, fuente)];
   await db.query(
     `update orders set metadata = jsonb_set(
        metadata, '{dinsides}',
@@ -812,9 +844,9 @@ export async function applyDinsidesState(db, order, estado, fuente, deps = {}, {
          || jsonb_build_object('estados', coalesce(metadata->'dinsides'->'estados', '[]'::jsonb) || $3::jsonb)
      ), updated_at=now()
      where id=$1`,
-    [order.id, JSON.stringify({ estado, estadoEn: now }), JSON.stringify([entry])],
+    [order.id, JSON.stringify({ estado, estadoEn }), JSON.stringify(entries)],
   );
-  await recordEvent(db, order.id, 'order.dinsides_state', `dinsides.state:${shipment.codigo}:${estado}:${now}`, actor || null, {
+  await recordEvent(db, order.id, 'order.dinsides_state', `dinsides.state:${shipment.codigo}:${estado}:${estadoEn}`, actor || null, {
     codigo: shipment.codigo,
     estado,
     anterior: shipment.estado,
@@ -842,7 +874,7 @@ export async function applyDinsidesState(db, order, estado, fuente, deps = {}, {
     }
   }
   return {
-    shipment: { ...shipment, estado, estadoEn: now, estados: [...timelineOf(shipment), entry] },
+    shipment: { ...shipment, estado, estadoEn, estados: [...timelineOf(shipment), ...entries] },
     advanced,
     fulfillmentStatus,
   };
@@ -880,6 +912,140 @@ export async function simulateDinsidesState(input = {}, deps = {}) {
   });
 }
 
+// ── Envío automático ──
+
+export const AUTO_EVERY_MS = 60_000;
+export const AUTO_ACTOR = 'Dinsides automático';
+const AUTO_MAX_ATTEMPTS = 3;
+const AUTO_BATCH = 20;
+
+/** Errores que no se arreglan reintentando: el pedido queda para la bandeja. */
+function autoGiveUp(error) {
+  return error instanceof DinsidesError && [400, 404, 409, 422].includes(error.status);
+}
+
+async function markAuto(db, orderId, patch) {
+  await db.query(
+    `update orders set metadata = metadata || jsonb_build_object('dinsidesAuto', coalesce(metadata->'dinsidesAuto', '{}'::jsonb) || $2::jsonb), updated_at=now()
+     where id=$1`,
+    [orderId, JSON.stringify(patch)],
+  );
+}
+
+/**
+ * Crea el envío Dinsides de los pedidos pagados de la tienda web que la
+ * convención manda a Dinsides, sin «Marcar listo» (crear ya confirma y marca
+ * listo). Solo pedidos que llegaron desde `auto_create_since`, nunca uno que ya
+ * tuvo envío (si el operador lo anuló, decide él) y como mucho 3 intentos: un
+ * pedido con datos incompletos o fuera de la convención queda en la bandeja.
+ */
+export async function autoCreateDinsidesShipments(deps = {}) {
+  const db = deps.db || await defaultPool();
+  const accounts = (await db.query('select company_id, mode, auto_create_since from dinsides_accounts where active and auto_create')).rows;
+  const summary = { created: 0, skipped: 0, failed: 0 };
+  for (const account of accounts) {
+    // Con clave live fuera de producción no se crea nada real (ver assertLiveWritesAllowed).
+    try { assertLiveWritesAllowed(account, deps.env); } catch { continue; }
+    const candidates = (await db.query(
+      `select o.id
+       from orders o
+       join order_channel_accounts a on a.id=o.channel_account_id
+       join order_channels ch on ch.id=a.channel_id
+       where o.company_id=$1 and ch.code='external'
+         and o.created_at >= $2
+         and o.order_status not in ('cancelled')
+         and o.fulfillment_status in ('pending', 'preparing')
+         and lower(coalesce(o.shipping->>'type', o.metadata->>'delivery', '')) = 'envio'
+         and not (o.metadata ? 'dinsides')
+         and not (o.metadata ? 'storeCancellationHoldAt')
+         and coalesce(o.metadata->'dinsidesAuto'->>'final', 'false') <> 'true'
+         and coalesce((o.metadata->'dinsidesAuto'->>'intentos')::int, 0) < $3
+       order by o.created_at
+       limit $4`,
+      [account.company_id, account.auto_create_since, AUTO_MAX_ATTEMPTS, AUTO_BATCH],
+    )).rows;
+    for (const { id } of candidates) {
+      const order = (await db.query(`select metadata->'dinsidesAuto' as auto from orders where id=$1`, [id])).rows[0];
+      const intentos = Number(order?.auto?.intentos || 0) + 1;
+      const en = (deps.now?.() || new Date()).toISOString();
+      try {
+        const result = await (deps.create || createDinsidesShipment)({ orderId: id, actor: AUTO_ACTOR }, deps);
+        await markAuto(db, id, { intentos, final: true, creadoEn: en, codigo: result.shipment?.codigo || null, error: null });
+        summary.created += 1;
+      } catch (error) {
+        // Otro proceso lo está creando: se vuelve a mirar en la siguiente vuelta sin gastar intento.
+        if (error instanceof DinsidesError && error.status === 409 && /Ya se está creando/.test(error.message)) continue;
+        // Clave rechazada o envío real bloqueado: es de la cuenta, no del pedido.
+        // No gasta intentos; se reintenta cuando se arregle la cuenta.
+        if (error instanceof DinsidesError && error.status === 424) { summary.failed += 1; break; }
+        const final = autoGiveUp(error) || intentos >= AUTO_MAX_ATTEMPTS;
+        await markAuto(db, id, {
+          intentos,
+          final,
+          error: String(error?.message || error).slice(0, 300),
+          faltan: Array.isArray(error?.missing) ? error.missing : undefined,
+          en,
+        });
+        if (autoGiveUp(error)) summary.skipped += 1; else summary.failed += 1;
+      }
+    }
+  }
+  return summary;
+}
+
+/** Motivo de anulación para pedidos cancelados: «POR TIENDA» si existe, si no el primero. */
+export function autoCancelReason(cancelReasons = []) {
+  const list = Array.isArray(cancelReasons) ? cancelReasons : [];
+  return (list.find((entry) => /tienda/i.test(entry?.nombre || '')) || list[0])?.codigo || null;
+}
+
+/**
+ * Pedido cancelado con envío todavía `registrado` (Dinsides aún no lo recoge):
+ * se anula en Dinsides para que no salga el courier ni se cobre. Si ya lo
+ * tiene Dinsides queda para el operador.
+ */
+export async function autoCancelDinsidesShipments(deps = {}) {
+  const db = deps.db || await defaultPool();
+  const accounts = (await db.query('select company_id, mode, cuenta from dinsides_accounts where active')).rows;
+  const summary = { cancelled: 0, failed: 0 };
+  for (const account of accounts) {
+    try { assertLiveWritesAllowed(account, deps.env); } catch { continue; }
+    const motivo = autoCancelReason(account.cuenta?.motivos_anulacion);
+    if (!motivo) continue;
+    const orders = (await db.query(
+      `select id from orders
+       where company_id=$1
+         and (order_status='cancelled' or fulfillment_status='cancelled')
+         and metadata->'dinsides'->>'estado' = 'registrado'
+         and coalesce(metadata->'dinsidesAuto'->>'anulacionFallida', 'false') <> 'true'
+       limit $2`,
+      [account.company_id, AUTO_BATCH],
+    )).rows;
+    for (const { id } of orders) {
+      try {
+        await (deps.cancel || cancelDinsidesShipment)({ orderId: id, motivo, detalle: 'Pedido cancelado', actor: AUTO_ACTOR }, deps);
+        summary.cancelled += 1;
+      } catch (error) {
+        if (error instanceof DinsidesError && error.status === 409 && /Ya se está/.test(error.message)) continue;
+        await markAuto(db, id, { anulacionFallida: true, anulacionError: String(error?.message || error).slice(0, 300) });
+        summary.failed += 1;
+      }
+    }
+  }
+  return summary;
+}
+
 export function dinsidesWorkerLoops() {
-  return [{ name: 'dinsides-estados', intervalMs: STATUS_SYNC_EVERY_MS, work: () => syncDinsidesStatuses() }];
+  return [
+    { name: 'dinsides-estados', intervalMs: STATUS_SYNC_EVERY_MS, work: () => syncDinsidesStatuses() },
+    {
+      name: 'dinsides-automatico',
+      intervalMs: AUTO_EVERY_MS,
+      work: async () => {
+        const result = { ...await autoCreateDinsidesShipments(), ...await autoCancelDinsidesShipments() };
+        if (Object.values(result).some(Boolean)) console.log('[dinsides] automático:', JSON.stringify(result));
+        return result;
+      },
+    },
+  ];
 }

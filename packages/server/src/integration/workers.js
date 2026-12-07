@@ -47,6 +47,6 @@ export function startIntegrationWorkers() {
     ...medusaWorkerLoops().map(({ name, intervalMs, work }) => loop(name, intervalMs, work)),
     ...dinsidesWorkerLoops().map(({ name, intervalMs, work }) => loop(name, intervalMs, work)),
   ];
-  log('activo: webhooks 2s, inventario 5s, comprobantes 30s, emisión/NC 20s, Medusa pedidos 60s y stock 30s, estados de Dinsides 10 min.');
+  log('activo: webhooks 2s, inventario 5s, comprobantes 30s, emisión/NC 20s, Medusa pedidos 60s y stock 30s, estados de Dinsides 10 min y envío automático 60s.');
   return timers;
 }

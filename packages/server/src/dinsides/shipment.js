@@ -259,7 +259,10 @@ export function stepsForState(estado, fulfillmentStatus) {
   const rank = { pending: 0, preparing: 1, ready_to_ship: 2, shipped: 3, delivered: 4 };
   const current = rank[fulfillmentStatus];
   if (current === undefined) return [];
-  if (estado === 'en_ruta') return current < 3 ? ['ship'] : [];
+  // `en_preparacion` llega cuando Dinsides ya tiene el paquete (≈07:00 del día de
+  // reparto) y la mitad de los envíos de LIMBO pasa de ahí a `entregado` sin
+  // `en_ruta`: para el cliente es «en camino» desde el primero de los dos.
+  if (estado === 'en_preparacion' || estado === 'en_ruta') return current < 3 ? ['ship'] : [];
   if (estado === 'entregado' || estado === 'recogido') {
     if (current >= 4) return [];
     return current < 3 ? ['ship', 'deliver'] : ['deliver'];

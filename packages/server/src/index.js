@@ -1647,7 +1647,7 @@ app.put('/companies/:id/dinsides', requirePermission('companies'), async (c) => 
 app.patch('/companies/:id/dinsides', requirePermission('companies'), async (c) => {
   try {
     const body = await c.req.json().catch(() => ({}));
-    return ok(c, { account: await dinsides.setDinsidesActive(core.pool, c.req.param('id'), body.active === true, actorOf(c)) });
+    return ok(c, { account: await dinsides.setDinsidesOptions(core.pool, c.req.param('id'), { active: body.active, autoCreate: body.autoCreate }, actorOf(c)) });
   } catch (e) { return fail(c, e, dinsidesStatus(e), { operation: 'dinsides.active' }); }
 });
 app.delete('/companies/:id/dinsides', requirePermission('companies'), async (c) => {

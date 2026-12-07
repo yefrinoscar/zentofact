@@ -168,6 +168,9 @@ export function createMedusaClient({
     markDelivered(orderId, fulfillmentId) {
       return request('POST', `/admin/orders/${enc(orderId)}/fulfillments/${enc(fulfillmentId)}/mark-as-delivered`, { body: {} });
     },
+    updateOrder(orderId, body) {
+      return request('POST', `/admin/orders/${enc(orderId)}`, { body });
+    },
     confirmOrder(orderId) {
       return request('POST', `/admin/orders/${enc(orderId)}/confirm`, { body: {} });
     },
