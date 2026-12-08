@@ -4,7 +4,10 @@ import { createTable, functionalUpdate, getCoreRowModel } from '@tanstack/react-
 import {
   MANAGED_ORDER_LIST_LIMIT,
   MANAGED_ORDER_TABLE_COLUMNS,
+  ALL_ORDER_DATES,
   buildManagedOrderListFilters,
+  managedOrderListIgnoresDate,
+  managedOrdersFooterLabel,
   buildManagedOrderSummaryFilters,
   managedOrderChannelTabs,
   managedOrderListRows,
@@ -170,6 +173,26 @@ test('la búsqueda de pedidos omite la fecha comercial del día', () => {
   assert.equal(managedOrdersEmptyHint('3250666811'), 'La búsqueda ignora la fecha. Prueba otro dato.');
   assert.equal(managedOrdersSearchHelper('3250666811'), 'Busca en todos los días.');
   assert.equal(managedOrdersSearchHelper(''), '');
+});
+
+test('«Todos» en la tira de fechas lista pedidos de cualquier día con el estado elegido', () => {
+  const filters = buildManagedOrderListFilters({
+    channelCode: 'limbo',
+    stage: 'to_prepare',
+    date: ALL_ORDER_DATES,
+    search: '',
+  });
+  assert.equal('from' in filters, false);
+  assert.equal('to' in filters, false);
+  assert.equal(filters.channelCode, 'limbo');
+  assert.equal(filters.fulfillmentStatuses, 'unmapped,pending,preparing');
+  assert.deepEqual(buildManagedOrderSummaryFilters({ date: ALL_ORDER_DATES, search: '' }), { search: undefined });
+  assert.equal(managedOrderListIgnoresDate({ date: ALL_ORDER_DATES, search: '' }), true);
+  assert.equal(managedOrderListIgnoresDate({ date: '2026-12-07', search: '' }), false);
+  assert.equal(managedOrderListIgnoresDate({ date: '2026-12-07', search: 'L-YWKSXH' }), true);
+  assert.equal(managedOrdersFooterLabel(12, 12), '12 pedidos');
+  assert.equal(managedOrdersFooterLabel(1, 1), '1 pedido');
+  assert.equal(managedOrdersFooterLabel(500, 1830), '500 más recientes de 1830 pedidos');
 });
 
 test('la columna Seller muestra el nombre del vendedor en ventas manuales', () => {

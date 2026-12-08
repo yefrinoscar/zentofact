@@ -39,20 +39,26 @@ export default function DayStrip({
   value,
   onChange,
   max = todayInLima(),
+  allDays,
   className,
 }: {
   value: string;
   onChange: (date: string) => void;
   max?: string;
+  /** Opción opcional para ver todos los días: su `value` es el que recibe `onChange`. */
+  allDays?: { value: string; label: string };
   className?: string;
 }) {
+  const showingAll = Boolean(allDays) && value === allDays?.value;
+  /** Día de referencia para flechas y calendario: con «Todos» es el último día. */
+  const anchorDay = (current: string) => (allDays && current === allDays.value ? addDaysToDateKey(max, 1) : current);
   const initialStart = latestStart(max);
   const [trackStart, setTrackStart] = useState(initialStart);
   const [trackCount, setTrackCount] = useState(VISIBLE_DAYS);
   const [shift, setShift] = useState(0);
   const [enableTransition, setEnableTransition] = useState(false);
   const [calendarOpen, setCalendarOpen] = useState(false);
-  const [visibleMonth, setVisibleMonth] = useState(() => dateFromKey(value));
+  const [visibleMonth, setVisibleMonth] = useState(() => dateFromKey(showingAll ? max : value));
   const startRef = useRef(initialStart);
   const valueRef = useRef(value);
   const pendingStart = useRef<string | null>(null);
@@ -145,18 +151,39 @@ export default function DayStrip({
   };
 
   const days = rangeDays(trackStart, trackCount);
-  const canGoForward = value < max;
-  const selectedDate = dateFromKey(value);
+  const canGoForward = !showingAll && value < max;
+  const selectedDate = showingAll ? undefined : dateFromKey(value);
+  const selectAll = () => {
+    if (!allDays || valueRef.current === allDays.value) return;
+    valueRef.current = allDays.value;
+    ensureVisible(max);
+    onChange(allDays.value);
+  };
 
   return (
     <div className={cn('flex w-full items-center gap-1.5', className)} role="group" aria-label="Fecha de salida">
+      {allDays && (
+        <button
+          type="button"
+          onClick={selectAll}
+          aria-pressed={showingAll}
+          className={cn(
+            'flex shrink-0 self-stretch items-center justify-center rounded-lg px-3 text-sm font-semibold transition-colors duration-200',
+            showingAll
+              ? 'bg-foreground text-background'
+              : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+          )}
+        >
+          {allDays.label}
+        </button>
+      )}
       <Button
         type="button"
         variant="outline"
         size="icon"
         className="shrink-0"
         aria-label="Día anterior"
-        onClick={() => select(addDaysToDateKey(valueRef.current, -1))}
+        onClick={() => select(addDaysToDateKey(anchorDay(valueRef.current), -1))}
       >
         <ChevronLeft />
       </Button>
@@ -220,7 +247,7 @@ export default function DayStrip({
         open={calendarOpen}
         onOpenChange={(open) => {
           setCalendarOpen(open);
-          if (open) setVisibleMonth(dateFromKey(valueRef.current));
+          if (open) setVisibleMonth(dateFromKey(allDays && valueRef.current === allDays.value ? max : valueRef.current));
         }}
       >
         <PopoverTrigger asChild>

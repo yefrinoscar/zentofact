@@ -95,7 +95,21 @@ function trimmedSearch(search: string) {
   return String(search || '').trim();
 }
 
-/** Una búsqueda localiza el pedido en cualquier día. La tira de fechas solo cubre el pulso del día. */
+/** Valor de la tira de fechas que muestra pedidos de todos los días. */
+export const ALL_ORDER_DATES = 'all';
+
+/** La lista no se limita a un día: se eligió «Todos» o hay una búsqueda. */
+export function managedOrderListIgnoresDate(input: Pick<ManagedOrderListFilterInput, 'date' | 'search'>) {
+  return input.date === ALL_ORDER_DATES || managedOrderSearchIgnoresDate(input.search);
+}
+
+/** Pie de la tabla: avisa cuando la lista muestra solo los más recientes. */
+export function managedOrdersFooterLabel(shown: number, total: number) {
+  const noun = total === 1 ? 'pedido' : 'pedidos';
+  return total > shown ? `${shown} más recientes de ${total} ${noun}` : `${total} ${noun}`;
+}
+
+/** Una búsqueda o «Todos» localizan pedidos en cualquier día; un día de la tira limita al pulso de ese día. */
 export function buildManagedOrderListFilters(input: ManagedOrderListFilterInput) {
   const statuses = managedOrderStageStatuses(input.stage);
   return {
@@ -112,7 +126,7 @@ export function buildManagedOrderListFilters(input: ManagedOrderListFilterInput)
 export function buildManagedOrderSummaryFilters(input: Pick<ManagedOrderListFilterInput, 'date' | 'search'>) {
   const search = trimmedSearch(input.search);
   return {
-    ...(search ? {} : { from: input.date, to: input.date }),
+    ...(search || input.date === ALL_ORDER_DATES ? {} : { from: input.date, to: input.date }),
     search: search || undefined,
   };
 }

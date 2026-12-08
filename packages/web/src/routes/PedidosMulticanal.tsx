@@ -94,6 +94,7 @@ import {
   type ManualOrderEditDraft,
 } from '../lib/manual-order-edit';
 import {
+  ALL_ORDER_DATES,
   buildManagedOrderListFilters,
   buildManagedOrderSummaryFilters,
   MANAGED_ORDER_STAGES,
@@ -104,8 +105,9 @@ import {
   managedOrderListRows,
   deliveryLabel,
   deliveryShowsAsTag,
-  managedOrderSearchIgnoresDate,
+  managedOrderListIgnoresDate,
   managedOrdersDateAfterDayChange,
+  managedOrdersFooterLabel,
   managedOrdersEmptyHint,
   managedOrdersEmptyTitle,
   managedOrdersSearchHelper,
@@ -1001,6 +1003,7 @@ function productImageSrc(url?: string | null, shopSku?: string | null, sku?: str
 }
 
 function dayLabel(date: string, today = todayInLima()) {
+  if (date === ALL_ORDER_DATES) return 'todos los días';
   if (date === today) return 'hoy';
   return new Intl.DateTimeFormat('es-PE', { day: 'numeric', month: 'short' }).format(new Date(`${date}T12:00:00`));
 }
@@ -1102,7 +1105,7 @@ export default function PedidosMulticanal() {
     () => buildManagedOrderSummaryFilters({ date, search: submittedSearch }),
     [date, submittedSearch],
   );
-  const searchIgnoresDate = managedOrderSearchIgnoresDate(submittedSearch);
+  const searchIgnoresDate = managedOrderListIgnoresDate({ date, search: submittedSearch });
   const ordersQuery = useQuery({
     queryKey: ['managed-orders', orderFilters],
     queryFn: () => api.listManagedOrders(orderFilters),
@@ -1760,7 +1763,13 @@ export default function PedidosMulticanal() {
         />
       )}
       <div className="flex flex-col gap-3 md:flex-row md:items-center md:gap-6">
-        <DayStrip value={date} onChange={setDate} max={today} className="min-w-0 md:flex-1" />
+        <DayStrip
+          value={date}
+          onChange={setDate}
+          max={today}
+          allDays={{ value: ALL_ORDER_DATES, label: 'Todos' }}
+          className="min-w-0 md:flex-1"
+        />
         <div className="flex shrink-0 items-center gap-2">
           <Button
             type="button"
@@ -1866,7 +1875,7 @@ export default function PedidosMulticanal() {
         footer={(
           <p className="inline-flex items-center gap-2 text-sm text-muted-foreground">
             {fetching && <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" />}
-            {totalCount} {totalCount === 1 ? 'pedido' : 'pedidos'}
+            {managedOrdersFooterLabel(orders.length, totalCount)}
           </p>
         )}
       />
