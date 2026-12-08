@@ -94,7 +94,6 @@ import {
   type ManualOrderEditDraft,
 } from '../lib/manual-order-edit';
 import {
-  ALL_ORDER_DATES,
   buildManagedOrderListFilters,
   buildManagedOrderSummaryFilters,
   MANAGED_ORDER_STAGES,
@@ -107,6 +106,9 @@ import {
   deliveryShowsAsTag,
   managedOrderListIgnoresDate,
   managedOrdersDateAfterDayChange,
+  managedOrderPeriodIsDay,
+  managedOrderPeriodLabel,
+  resolveManagedOrderPeriod,
   managedOrdersFooterLabel,
   managedOrdersEmptyHint,
   managedOrdersEmptyTitle,
@@ -118,6 +120,7 @@ import {
 import { registeredFromMisVentasState, saleSavedSnackbarMessage } from '../lib/sale-feedback';
 import { todayInLima } from '../lib/documentDateRange';
 import DayStrip from '../components/DayStrip';
+import OrderPeriodPicker from '../components/OrderPeriodPicker';
 import { OrdersVirtualTable } from '../components/OrdersVirtualTable';
 import { OrderSyncIssues } from '../components/OrderSyncIssues';
 import { orderSyncIssues } from '../lib/order-sync-issues';
@@ -1003,7 +1006,7 @@ function productImageSrc(url?: string | null, shopSku?: string | null, sku?: str
 }
 
 function dayLabel(date: string, today = todayInLima()) {
-  if (date === ALL_ORDER_DATES) return 'todos los días';
+  if (!managedOrderPeriodIsDay(date)) return managedOrderPeriodLabel(date, today).toLowerCase();
   if (date === today) return 'hoy';
   return new Intl.DateTimeFormat('es-PE', { day: 'numeric', month: 'short' }).format(new Date(`${date}T12:00:00`));
 }
@@ -1100,10 +1103,11 @@ export default function PedidosMulticanal() {
     stage,
     date,
     search: submittedSearch,
-  }), [channelCode, date, stage, submittedSearch]);
+    today,
+  }), [channelCode, date, stage, submittedSearch, today]);
   const summaryFilters = useMemo(
-    () => buildManagedOrderSummaryFilters({ date, search: submittedSearch }),
-    [date, submittedSearch],
+    () => buildManagedOrderSummaryFilters({ date, search: submittedSearch, today }),
+    [date, submittedSearch, today],
   );
   const searchIgnoresDate = managedOrderListIgnoresDate({ date, search: submittedSearch });
   const ordersQuery = useQuery({
@@ -1767,7 +1771,8 @@ export default function PedidosMulticanal() {
           value={date}
           onChange={setDate}
           max={today}
-          allDays={{ value: ALL_ORDER_DATES, label: 'Todos' }}
+          range={managedOrderPeriodIsDay(date) ? null : resolveManagedOrderPeriod(date, today)}
+          leading={<OrderPeriodPicker value={date} today={today} onChange={setDate} />}
           className="min-w-0 md:flex-1"
         />
         <div className="flex shrink-0 items-center gap-2">
