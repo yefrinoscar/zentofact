@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { es } from 'date-fns/locale';
 import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react';
 import { Button } from './ui/button';
@@ -39,19 +39,24 @@ export default function DayStrip({
   value,
   onChange,
   max = todayInLima(),
-  allDays,
+  leading,
+  range,
   className,
 }: {
   value: string;
   onChange: (date: string) => void;
   max?: string;
-  /** Opción opcional para ver todos los días: su `value` es el que recibe `onChange`. */
-  allDays?: { value: string; label: string };
+  /** Control antes de las flechas (p. ej. el selector de periodo). */
+  leading?: ReactNode;
+  /** Rango activo cuando `value` no es un día: sus días se marcan suavemente. */
+  range?: { from: string; to: string } | null;
   className?: string;
 }) {
-  const showingAll = Boolean(allDays) && value === allDays?.value;
-  /** Día de referencia para flechas y calendario: con «Todos» es el último día. */
-  const anchorDay = (current: string) => (allDays && current === allDays.value ? addDaysToDateKey(max, 1) : current);
+  /** `value` puede ser otra cosa que un día (un periodo): entonces no hay día elegido. */
+  const isDay = (current: string) => /^\d{4}-\d{2}-\d{2}$/.test(current);
+  const showingAll = !isDay(value);
+  /** Día de referencia para flechas y calendario: sin día elegido, el día siguiente al último. */
+  const anchorDay = (current: string) => (isDay(current) ? current : addDaysToDateKey(max, 1));
   const initialStart = latestStart(max);
   const [trackStart, setTrackStart] = useState(initialStart);
   const [trackCount, setTrackCount] = useState(VISIBLE_DAYS);
@@ -153,30 +158,10 @@ export default function DayStrip({
   const days = rangeDays(trackStart, trackCount);
   const canGoForward = !showingAll && value < max;
   const selectedDate = showingAll ? undefined : dateFromKey(value);
-  const selectAll = () => {
-    if (!allDays || valueRef.current === allDays.value) return;
-    valueRef.current = allDays.value;
-    ensureVisible(max);
-    onChange(allDays.value);
-  };
 
   return (
     <div className={cn('flex w-full items-center gap-1.5', className)} role="group" aria-label="Fecha de salida">
-      {allDays && (
-        <button
-          type="button"
-          onClick={selectAll}
-          aria-pressed={showingAll}
-          className={cn(
-            'flex shrink-0 self-stretch items-center justify-center rounded-lg px-3 text-sm font-semibold transition-colors duration-200',
-            showingAll
-              ? 'bg-foreground text-background'
-              : 'text-muted-foreground hover:bg-muted hover:text-foreground',
-          )}
-        >
-          {allDays.label}
-        </button>
-      )}
+      {leading}
       <Button
         type="button"
         variant="outline"
@@ -203,6 +188,7 @@ export default function DayStrip({
           {days.map((day) => {
             const date = dateFromKey(day);
             const selected = day === value;
+            const inRange = !selected && Boolean(range) && day >= (range?.from || '') && day <= (range?.to || '');
             const isToday = day === max;
             return (
               <button
@@ -219,7 +205,9 @@ export default function DayStrip({
                     'flex h-full w-full flex-col items-center justify-center rounded-lg px-1 py-2 text-center transition-colors duration-200',
                     selected
                       ? 'bg-foreground text-background'
-                      : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                      : inRange
+                        ? 'bg-muted text-foreground hover:bg-muted/70'
+                        : 'text-muted-foreground hover:bg-muted hover:text-foreground',
                   )}
                 >
                   <span className="text-[10px] font-medium uppercase leading-none tracking-wide">
@@ -247,7 +235,7 @@ export default function DayStrip({
         open={calendarOpen}
         onOpenChange={(open) => {
           setCalendarOpen(open);
-          if (open) setVisibleMonth(dateFromKey(allDays && valueRef.current === allDays.value ? max : valueRef.current));
+          if (open) setVisibleMonth(dateFromKey(isDay(valueRef.current) ? valueRef.current : max));
         }}
       >
         <PopoverTrigger asChild>

@@ -5,6 +5,8 @@ import {
   MANAGED_ORDER_LIST_LIMIT,
   MANAGED_ORDER_TABLE_COLUMNS,
   ALL_ORDER_DATES,
+  managedOrderPeriodLabel,
+  resolveManagedOrderPeriod,
   buildManagedOrderListFilters,
   managedOrderListIgnoresDate,
   managedOrdersFooterLabel,
@@ -193,6 +195,28 @@ test('«Todos» en la tira de fechas lista pedidos de cualquier día con el esta
   assert.equal(managedOrdersFooterLabel(12, 12), '12 pedidos');
   assert.equal(managedOrdersFooterLabel(1, 1), '1 pedido');
   assert.equal(managedOrdersFooterLabel(500, 1830), '500 más recientes de 1830 pedidos');
+});
+
+test('los periodos de Pedidos se resuelven contra hoy en días de Lima', () => {
+  const today = '2026-12-08';
+  assert.deepEqual(resolveManagedOrderPeriod('2026-12-02', today), { from: '2026-12-02', to: '2026-12-02' });
+  assert.deepEqual(resolveManagedOrderPeriod('last_7', today), { from: '2026-12-02', to: '2026-12-08' });
+  assert.deepEqual(resolveManagedOrderPeriod('this_month', today), { from: '2026-12-01', to: '2026-12-08' });
+  assert.deepEqual(resolveManagedOrderPeriod('last_month', today), { from: '2026-11-01', to: '2026-11-30' });
+  assert.deepEqual(resolveManagedOrderPeriod('last_month', '2026-03-15'), { from: '2026-02-01', to: '2026-02-28' });
+  assert.deepEqual(resolveManagedOrderPeriod('last_month', '2027-01-05'), { from: '2026-12-01', to: '2026-12-31' });
+  assert.deepEqual(resolveManagedOrderPeriod('last_30', today), { from: '2026-11-09', to: '2026-12-08' });
+  assert.deepEqual(resolveManagedOrderPeriod('last_90', today), { from: '2026-09-10', to: '2026-12-08' });
+  assert.deepEqual(resolveManagedOrderPeriod('2026-11-20..2026-11-25', today), { from: '2026-11-20', to: '2026-11-25' });
+  assert.equal(resolveManagedOrderPeriod(ALL_ORDER_DATES, today), null);
+  assert.equal(managedOrderPeriodLabel('this_month', today), 'Este mes');
+  assert.equal(managedOrderPeriodLabel(ALL_ORDER_DATES, today), 'Todas las fechas');
+  assert.equal(managedOrderPeriodLabel('2026-11-20..2026-11-25', today), '20 nov – 25 nov');
+  const monthFilters = buildManagedOrderListFilters({ channelCode: 'limbo', stage: 'to_prepare', date: 'this_month', search: '', today });
+  assert.equal(monthFilters.from, '2026-12-01');
+  assert.equal(monthFilters.to, '2026-12-08');
+  assert.deepEqual(buildManagedOrderSummaryFilters({ date: 'last_month', search: '', today }), { from: '2026-11-01', to: '2026-11-30', search: undefined });
+  assert.equal(managedOrderListIgnoresDate({ date: 'last_7', search: '' }), true);
 });
 
 test('la columna Seller muestra el nombre del vendedor en ventas manuales', () => {
