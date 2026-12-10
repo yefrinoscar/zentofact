@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ban, CircleCheck, CircleX, Loader2, MoreHorizontal, PackageCheck, Printer, Truck } from 'lucide-react';
 import api from '../lib/api';
@@ -8,6 +9,9 @@ import {
   canCreateDinsidesShipment,
   dinsidesAutoError,
   dinsidesReadySuccessCopy,
+  dinsidesScheduledAt,
+  dinsidesScheduleLabel,
+  isManualDinsidesDelivery,
   dinsidesShipmentOf,
   dinsidesStateLabel,
   dinsidesStateTone,
@@ -88,7 +92,7 @@ function useCreatedNotice(order: Order) {
   const { showSnackbar } = useOperatorSnackbar();
   return (result: CreatedResult) => {
     // Como «Marcar listo» de Falabella: sale de «Por preparar» en el acto y pasa a Confirmado.
-    if (!result.readyError) {
+    if (!result.readyError && order.channelCode === 'external') {
       queryClient.setQueriesData<LogisticsInboxSnapshot>({ queryKey: ['logistics-inbox'] }, (current) => (
         applyLogisticsReadyToInbox(current, [order.id])
       ));
@@ -98,7 +102,7 @@ function useCreatedNotice(order: Order) {
     showSnackbar({
       message: result.readyError
         ? `Envío Dinsides ${result.shipment.codigo} creado, pero el pedido no quedó listo: ${result.readyError}`
-        : dinsidesReadySuccessCopy(order),
+        : order.channelCode === 'manual' ? `Envío Dinsides ${result.shipment.codigo} creado.` : dinsidesReadySuccessCopy(order),
       tone: result.readyError ? 'error' : 'success',
       action: {
         label: 'Imprimir',
@@ -168,10 +172,13 @@ export function DinsidesShipmentControl({ order, disabled = false, size = 'sm' }
       }
     },
   });
-  if (order.channelCode !== 'external') return null;
+  const manual = isManualDinsidesDelivery(order);
+  if (order.channelCode !== 'external' && !manual) return null;
   const accounts = accountsQuery.data || [];
-  const account = accounts.find((entry) => entry.companyId === order.companyId);
   const shipment = dinsidesShipmentOf(order);
+  const companyId = shipment?.empresaId ?? order.companyId;
+  const account = companyId == null && manual && accounts.length === 1
+    ? accounts[0] : accounts.find((entry) => entry.companyId === companyId);
   const companies = new Set(accounts.map((entry) => entry.companyId));
   const showError = (message: string) => showSnackbar({ message, tone: 'error', duration: 8000 });
 
@@ -244,8 +251,27 @@ export function DinsidesShipmentControl({ order, disabled = false, size = 'sm' }
     );
   }
 
-  if (!account || !canCreateDinsidesShipment(order, companies)) return null;
+  const scheduled = dinsidesScheduledAt(order);
+  if (scheduled) {
+    return (
+      <span className="flex min-w-0 flex-col items-end text-right">
+        <span className="text-xs font-medium">Dinsides</span>
+        <span className="text-xs text-muted-foreground">{dinsidesScheduleLabel(scheduled)}</span>
+        <Button size="sm" variant="ghost" asChild><Link to={`/orders?pedido=${order.id}`}>Ver pedido</Link></Button>
+      </span>
+    );
+  }
   const autoError = dinsidesAutoError(order);
+  if (manual) {
+    return (
+      <span className="flex min-w-0 flex-col items-end gap-1 text-right">
+        <span className="text-xs font-medium">Dinsides · {autoError ? 'Revisar envío' : 'Sin envío'}</span>
+        {autoError && <span className="max-w-56 break-words text-xs text-destructive">{autoError}</span>}
+        <Button size={size} variant="outline" asChild><Link to={`/orders?pedido=${order.id}`}>Ver pedido</Link></Button>
+      </span>
+    );
+  }
+  if (!account || !canCreateDinsidesShipment(order, companies)) return null;
   return (
     <>
       <Button

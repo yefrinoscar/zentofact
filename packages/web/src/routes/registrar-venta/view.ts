@@ -1,6 +1,7 @@
 import type { Dispatch, SetStateAction } from 'react';
 import type {
   BoletaIdentity,
+  CatalogProductForSale,
   DocumentRequest,
   PaymentMethod,
   PaymentRecipient,
@@ -13,6 +14,7 @@ import type { DinsidesQuote } from '../../lib/dinsides-coverage';
 import type { OwnFleetOrigin, OwnFleetQuote } from '../../lib/own-fleet-shipping';
 import type { SaleTotals } from '../../lib/sale-summary';
 import type { ShalomLabelDraft } from '../../lib/shalom-label';
+import type { CourierSuggestion, StoreShippingCouriers } from '../../lib/product-shipping';
 
 export type PaymentProof = { name: string; type: string; dataUrl: string };
 export type SalespersonOption = { id: string; name: string };
@@ -63,6 +65,15 @@ export type SaleFormView = {
   useDinsidesPrice: (amount: number) => void;
   shippingNote: string;
   setShippingNote: (value: string) => void;
+  shippingStreet: string;
+  setShippingStreet: (value: string) => void;
+  /** Con Dinsides: el motorizado cobra el total al entregar. */
+  collectOnDelivery: boolean;
+  setCollectOnDelivery: (value: boolean) => void;
+  /** Courier que manda la convención de envío para estos productos y este destino. */
+  courierSuggestion: CourierSuggestion;
+  suggestedCarrier: ShippingCarrier | null;
+  courierHint: string | null;
   /** Datos de la etiqueta Shalom que el vendedor editó. Solo se imprimen; no se guardan en el pedido. */
   shalomLabel: ShalomLabelDraft;
   setShalomLabel: Dispatch<SetStateAction<ShalomLabelDraft>>;
@@ -76,6 +87,16 @@ export type SaleFormView = {
   setPaymentProof: (value: PaymentProof | null) => void;
   attachProof: (file: File | undefined) => void;
   openProductPicker: () => void;
+  productSearch: string;
+  setProductSearch: (value: string) => void;
+  productResults: CatalogProductForSale[];
+  productsFetching: boolean;
+  /** Búsqueda ya enviada (con debounce): vacía = productos recientes. */
+  productsSearched: string;
+  addProduct: (product: CatalogProductForSale) => void;
+  canAddProduct: (product: CatalogProductForSale) => boolean;
+  /** Couriers de la tienda: con qué sale cada tipo de envío. */
+  storeCouriers: Partial<StoreShippingCouriers> | null;
   /** Almacén configurado: dirección, pin y horario de recojo. */
   fleetOrigin: OwnFleetOrigin | null;
   shippingQuote: OwnFleetQuote | null;

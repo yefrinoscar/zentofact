@@ -687,6 +687,7 @@ const apiHttp = {
       type?: 'envio' | 'recojo';
       carrier?: string;
       address?: string;
+      district?: string;
       reference?: string;
     };
     deliveryDate?: string;

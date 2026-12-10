@@ -64,6 +64,7 @@ export type DinsidesShipment = {
   estado: DinsidesState;
   estadoEn?: string;
   modo: DinsidesMode;
+  empresaId?: number;
   referenciaExterna: string;
   fechaEnvio: string;
   turno: DinsidesTurno | null;
@@ -126,7 +127,7 @@ type OrderLike = {
   channelCode?: string | null;
   orderStatus?: string | null;
   fulfillmentStatus?: string | null;
-  shipping?: { type?: string | null; district?: string | null } | null;
+  shipping?: { type?: string | null; district?: string | null; carrier?: string | null } | null;
   metadata?: Record<string, unknown> | null;
 };
 
@@ -157,6 +158,27 @@ export function hasActiveDinsidesShipment(order: OrderLike) {
   return Boolean(shipment && shipment.estado !== 'anulado');
 }
 
+export function isManualDinsidesDelivery(order: OrderLike) {
+  return order.channelCode === 'manual'
+    && (hasActiveDinsidesShipment(order) || (order.shipping?.type === 'envio' && order.shipping.carrier === 'dinsides'));
+}
+
+export function dinsidesScheduledAt(order: OrderLike): string | null {
+  if (!isManualDinsidesDelivery(order) || dinsidesShipmentOf(order)) return null;
+  const auto = order.metadata?.dinsidesAuto;
+  if (!auto || typeof auto !== 'object' || ('final' in auto && auto.final === true)) return null;
+  const scheduled = 'programadoPara' in auto ? auto.programadoPara : null;
+  return typeof scheduled === 'string' && Number.isFinite(Date.parse(scheduled)) ? scheduled : null;
+}
+
+export function dinsidesScheduleLabel(scheduled: string, now = Date.now()) {
+  if (Date.parse(scheduled) <= now) return 'Creación en curso';
+  const time = new Intl.DateTimeFormat('es-PE', {
+    hour: '2-digit', minute: '2-digit', timeZone: 'America/Lima',
+  }).format(new Date(scheduled));
+  return `Programado · ${time}`;
+}
+
 /** La convención de envío manda el pedido a Dinsides: productos Courier a Lima en una tienda con Dinsides de courier de Lima. */
 export function isDinsidesCourierOrder(order: OrderLike) {
   return order.courierSuggestion?.carrier === 'dinsides' && order.courierSuggestion?.reason === 'courier';
@@ -174,13 +196,21 @@ export function canCreateDinsidesShipment(order: OrderLike, companies: ReadonlyS
 }
 
 /**
- * Se ofrece «Asociar envío Dinsides»: pedido de tienda web, no cancelado, de una
- * empresa con Dinsides activo y sin envío vigente. No exige la convención Courier
- * ni el paso de despacho: el envío ya existe en Dinsides (creado en su portal).
+ * Se ofrece «Asociar envío Dinsides»: pedido de tienda web o venta registrada a
+ * domicilio, no cancelado, de una empresa con Dinsides activo y sin envío
+ * vigente. No exige la convención Courier ni el paso de despacho: el envío ya
+ * existe en Dinsides (creado en su portal). Una venta manual sin empresa usa la
+ * única cuenta activa, como el servidor.
  */
 export function canLinkDinsidesShipment(order: OrderLike, companies: ReadonlySet<number>) {
-  if (String(order.channelCode || '') !== 'external') return false;
-  if (order.companyId == null || !companies.has(Number(order.companyId))) return false;
+  const channel = String(order.channelCode || '');
+  if (channel === 'manual') {
+    if (String(order.shipping?.type || order.metadata?.delivery || '').toLowerCase() !== 'envio') return false;
+    if (order.companyId == null ? companies.size !== 1 : !companies.has(Number(order.companyId))) return false;
+  } else {
+    if (channel !== 'external') return false;
+    if (order.companyId == null || !companies.has(Number(order.companyId))) return false;
+  }
   if (order.orderStatus === 'cancelled' || order.fulfillmentStatus === 'cancelled') return false;
   return !hasActiveDinsidesShipment(order);
 }
@@ -191,6 +221,7 @@ export function canLinkDinsidesShipment(order: OrderLike, companies: ReadonlySet
  * Reemplaza a Confirmar / Listo / Enviado de la tienda mientras el envío no salió.
  */
 export function isDinsidesManaged(order: OrderLike, companies: ReadonlySet<number>) {
+  if (isManualDinsidesDelivery(order)) return true;
   if (String(order.channelCode || '') !== 'external') return false;
   if (order.companyId == null || !companies.has(Number(order.companyId))) return false;
   const status = String(order.fulfillmentStatus || '');
@@ -287,8 +318,8 @@ export function dinsidesKeyError(value: string) {
 }
 
 /** Por qué el envío automático no creó el envío de este pedido (queda para «Marcar listo»), o null. */
-export function dinsidesAutoError(order: { metadata?: Record<string, any> | null }): string | null {
+export function dinsidesAutoError(order: OrderLike): string | null {
   const auto = order?.metadata?.dinsidesAuto;
-  if (!auto || auto.final !== true || !auto.error) return null;
-  return String(auto.error);
+  if (!auto || typeof auto !== 'object' || !('final' in auto) || auto.final !== true) return null;
+  return 'error' in auto && typeof auto.error === 'string' ? auto.error : null;
 }

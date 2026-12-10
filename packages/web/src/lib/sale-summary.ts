@@ -1,5 +1,6 @@
 import {
   BOLETA_IDENTITIES,
+  collectsOnDelivery,
   PAYMENT_METHODS,
   PICKUP_ADDRESS,
   limaTodayKey,
@@ -92,7 +93,10 @@ export function deliverySummaryRows(
     { label: 'Modo', value: 'Envío' },
     date,
     { label: 'Reparto', value: shippingCarrierLabel(input.shippingCarrier) || EMPTY },
-    { label: 'Dirección', value: String(input.dropoffPlace?.label || '').trim() || EMPTY },
+    {
+      label: 'Dirección',
+      value: [String(input.shippingStreet || '').trim(), String(input.dropoffPlace?.label || '').trim()].filter(Boolean).join(', ') || EMPTY,
+    },
   ];
   const note = String(input.shippingNote || '').trim();
   if (note) rows.push({ label: 'Referencia', value: note });
@@ -100,6 +104,7 @@ export function deliverySummaryRows(
 }
 
 export function paymentSummaryRows(input: ManualSaleInput): SummaryRow[] {
+  if (collectsOnDelivery(input)) return [{ label: 'Método', value: 'Contra entrega · cobra Dinsides' }];
   const rows: SummaryRow[] = [{ label: 'Método', value: paymentMethodLabel(input.paymentMethod) }];
   const receivedBy = String(input.receivedBy || '').trim();
   if (input.paymentMethod === 'efectivo' && receivedBy) {
@@ -118,9 +123,9 @@ export function saleSummaryGroups(
   pickupAddress = PICKUP_ADDRESS,
 ): SummaryGroup[] {
   return [
-    { step: 'cliente', title: 'Cliente', rows: customerSummaryRows(input) },
+    { step: 'cliente', title: 'Destinatario', rows: customerSummaryRows(input) },
     { step: 'entrega', title: 'Entrega', rows: deliverySummaryRows(input, nowKey, pickupAddress) },
-    { step: 'pago', title: 'Pago', rows: paymentSummaryRows(input) },
+    { step: 'pago', title: 'Cobro', rows: paymentSummaryRows(input) },
   ];
 }
 

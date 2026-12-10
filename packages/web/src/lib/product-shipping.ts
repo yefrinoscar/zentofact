@@ -45,3 +45,53 @@ export function courierSuggestionHint(suggestion?: CourierSuggestion | null) {
     default: return null;
   }
 }
+
+function isLimaOrCallao(place: { province?: string | null; department?: string | null }) {
+  const area = String(place.province || place.department || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  return /\blima\b|callao/.test(area);
+}
+
+/**
+ * Courier sugerido para una venta registrada, con la misma convención que la
+ * tienda web (shipping-courier.js): el tipo de envío de los productos y el
+ * destino deciden; la tienda dice con qué courier cumple Lima y provincia.
+ */
+export function suggestSaleCourier({
+  delivery,
+  place,
+  shippingTypes,
+  couriers,
+}: {
+  delivery: 'envio' | 'recojo';
+  place?: { province?: string | null; department?: string | null } | null;
+  shippingTypes: Array<string | null | undefined>;
+  couriers?: Partial<StoreShippingCouriers> | null;
+}): CourierSuggestion {
+  if (delivery === 'recojo') return { carrier: null, reason: 'pickup' };
+  if (place && !isLimaOrCallao(place)) {
+    return couriers?.provincia ? { carrier: couriers.provincia, reason: 'provincia' } : { carrier: null, reason: 'no_rule' };
+  }
+  const types = new Set(
+    shippingTypes
+      .map((value) => String(value || '').trim().toLowerCase())
+      .filter((value) => value === 'courier' || value === 'express'),
+  );
+  if (!types.size) return { carrier: null, reason: 'untyped' };
+  if (types.size > 1) return { carrier: null, reason: 'mixed' };
+  if (types.has('express')) return { carrier: 'nosotros', reason: 'express' };
+  return couriers?.lima ? { carrier: couriers.lima, reason: 'courier' } : { carrier: null, reason: 'no_rule' };
+}
+
+/** Por qué se sugiere ese courier en «Registrar venta». */
+export function saleCourierHint(suggestion: CourierSuggestion) {
+  const label = courierLabel(suggestion.carrier);
+  switch (suggestion.reason) {
+    case 'courier': return `Productos Courier a Lima: sale con ${label}.`;
+    case 'express': return 'Productos Express: sale con nuestra movilidad.';
+    case 'provincia': return `Destino en provincia: sale con ${label}.`;
+    case 'mixed': return 'Mezcla productos Courier y Express: elige el reparto.';
+    case 'untyped': return 'Los productos no tienen tipo de envío: elige el reparto.';
+    case 'no_rule': return 'La tienda no tiene courier para este destino: elige el reparto.';
+    default: return null;
+  }
+}

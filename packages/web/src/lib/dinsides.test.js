@@ -61,6 +61,17 @@ test('asociar envío Dinsides: tienda web con Dinsides, no cancelado y sin enví
   assert.equal(canLinkDinsidesShipment(order({ metadata: { dinsides: { codigo: 'K7M2QX', estado: 'anulado' } } }), COMPANIES), true);
 });
 
+test('asociar envío Dinsides en ventas registradas: solo a domicilio; sin empresa, con una sola cuenta activa', () => {
+  const manual = (overrides = {}) => order({ channelCode: 'manual', courierSuggestion: null, shipping: { type: 'envio', carrier: 'dinsides' }, ...overrides });
+  assert.equal(canLinkDinsidesShipment(manual(), COMPANIES), true);
+  assert.equal(canLinkDinsidesShipment(manual({ shipping: { type: 'recojo' } }), COMPANIES), false);
+  assert.equal(canLinkDinsidesShipment(manual({ companyId: null }), new Set([3])), true);
+  assert.equal(canLinkDinsidesShipment(manual({ companyId: null }), new Set([3, 4])), false);
+  assert.equal(canLinkDinsidesShipment(manual({ companyId: null }), new Set()), false);
+  assert.equal(canLinkDinsidesShipment(manual({ companyId: 9 }), COMPANIES), false);
+  assert.equal(canLinkDinsidesShipment(manual({ metadata: { dinsides: { codigo: 'E0FVXW', estado: 'entregado' } } }), COMPANIES), false);
+});
+
 test('anular: solo mientras Dinsides no lo entregó ni lo anuló', () => {
   const withState = (estado) => order({ metadata: { dinsides: { codigo: 'K7M2QX', estado } } });
   assert.equal(canCancelDinsidesShipment(withState('registrado')), true);
@@ -129,4 +140,17 @@ test('línea de tiempo: pedidos viejos sin estados usan creadoEn y el estado act
   assert.deepEqual(dinsidesTimeline({ codigo: 'K7M2QX', estado: 'anulado', creadoEn: '2026-12-06T20:00:00.000Z', anuladoEn: '2026-12-06T21:00:00.000Z' }).map((event) => event.estado), ['registrado', 'anulado']);
   assert.deepEqual(dinsidesTimeline({ codigo: 'K7M2QX', estado: 'registrado', estados: [] }), []);
   assert.deepEqual(dinsidesTimeline(null), []);
+});
+
+test('zona del mapa de cobertura: destino con un punto dentro de la misma zona y su tarifa', async () => {
+  const { dinsidesZonePlace, quoteDinsidesShipping } = await import('./dinsides-coverage.ts');
+  for (const name of ['Miraflores', 'Callao', 'Huaycán', 'La Molina', 'Chorrillos']) {
+    const place = dinsidesZonePlace(name);
+    assert.equal(place.district, name);
+    const quote = quoteDinsidesShipping(place);
+    assert.equal(quote.covered, true);
+    assert.equal(quote.zone, name, `${name} cae en su propia zona`);
+  }
+  assert.equal(dinsidesZonePlace('Callao').province, 'Callao');
+  assert.equal(dinsidesZonePlace('Nada'), null);
 });

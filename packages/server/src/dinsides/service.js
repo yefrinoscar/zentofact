@@ -19,6 +19,8 @@ import {
   creationBlocker,
   creationKey,
   DINSIDES_CARRIER,
+  DINSIDES_ORDER_LOCK,
+  hasOpenShipment,
   LABEL_FORMATS,
   limaDateKey,
   nextAttempt,
@@ -29,7 +31,6 @@ import {
   TURNOS,
 } from './shipment.js';
 
-const ORDER_LOCK_NAMESPACE = 'dinsides-order';
 export const STATUS_SYNC_EVERY_MS = 10 * 60_000;
 const STATUS_SYNC_DAYS = 30;
 const STATUS_SYNC_MAX_PAGES = 20;
@@ -324,7 +325,13 @@ async function loadOrder(db, orderId) {
 
 /** Bloqueos del pedido y de la convención de envío, en ese orden. */
 function blockerFor(order, suggestion) {
-  return creationBlocker(order) || courierBlocker(suggestion);
+  const blocker = creationBlocker(order);
+  if (blocker) return blocker;
+  // En una venta registrada el reparto lo eligió el vendedor: basta con que sea Dinsides.
+  if (!usesStoreFulfillment(order)) {
+    return String(order.shipping?.carrier || '').toLowerCase() === DINSIDES_CARRIER ? null : 'La venta no sale con Dinsides.';
+  }
+  return courierBlocker(suggestion);
 }
 
 /**
@@ -342,6 +349,13 @@ export function assertLiveWritesAllowed(row, env = process.env) {
   );
 }
 
+function requireManualScheduleElapsed(order, now) {
+  const scheduled = order.metadata?.dinsidesAuto?.programadoPara;
+  if (order.channel_code === 'manual' && scheduled && Date.parse(scheduled) > now.getTime()) {
+    throw new DinsidesError('El envío se crea al terminar los 10 minutos de edición.', 409);
+  }
+}
+
 async function activeAccountFor(db, order) {
   const row = await accountRow(db, Number(order.company_id));
   if (!row || !row.active) throw new DinsidesError('La empresa del pedido no tiene Dinsides conectado. Conéctalo en Empresas → Canales → Dinsides.');
@@ -351,6 +365,10 @@ async function activeAccountFor(db, order) {
 function draftFor(order, items, row, options) {
   const account = accountFromRow(row);
   const draft = buildShipmentBody({ order, items, account, options, districts: account.districts });
+  const methods = Array.isArray(row.cuenta?.metodos_pago) ? row.cuenta.metodos_pago : null;
+  if (draft.body.cobro.metodo !== 'no_cobrar' && methods && !methods.some((method) => method.codigo === draft.body.cobro.metodo)) {
+    throw new DinsidesError('La cuenta de Dinsides no tiene activado el cobro contra entrega en efectivo. Actívalo en Dinsides o marca la venta como pagada.', 409, { code: 'COBRO_NO_DISPONIBLE' });
+  }
   if (draft.missing.length) {
     throw new DinsidesError(`Falta ${draft.missing.join(', ')} para crear el envío.`, 400, {
       code: 'DATOS_INCOMPLETOS',
@@ -368,7 +386,7 @@ export async function previewDinsidesShipment(input = {}, deps = {}) {
   const { order, items, suggestion } = await loadOrder(db, orderId);
   const blocker = blockerFor(order, suggestion);
   if (blocker) throw new DinsidesError(blocker, 409);
-  const row = await activeAccountFor(db, order);
+  const row = await linkAccountFor(db, order);
   const { account, draft } = draftFor(order, items, row, { ...input, now: deps.now?.() });
   try {
     const result = await clientFor(row, deps).validarEnvio(draft.body);
@@ -406,12 +424,12 @@ async function withOrderLock(pool, orderId, fn) {
   const client = typeof pool.connect === 'function' ? await pool.connect() : pool;
   const owns = client !== pool;
   try {
-    const locked = (await client.query('select pg_try_advisory_lock(hashtext($1), $2::int) as ok', [ORDER_LOCK_NAMESPACE, orderId])).rows[0]?.ok;
+    const locked = (await client.query('select pg_try_advisory_lock(hashtext($1), $2::int) as ok', [DINSIDES_ORDER_LOCK, orderId])).rows[0]?.ok;
     if (!locked) throw new DinsidesError('Ya se está creando o anulando el envío de este pedido. Espera unos segundos.', 409);
     try {
       return await fn(client);
     } finally {
-      await client.query('select pg_advisory_unlock(hashtext($1), $2::int)', [ORDER_LOCK_NAMESPACE, orderId]).catch(() => {});
+      await client.query('select pg_advisory_unlock(hashtext($1), $2::int)', [DINSIDES_ORDER_LOCK, orderId]).catch(() => {});
     }
   } finally {
     if (owns) client.release();
@@ -444,85 +462,95 @@ async function recordEvent(db, orderId, eventType, idempotencyKey, actor, payloa
 export async function createDinsidesShipment(input = {}, deps = {}) {
   const orderId = parseId(input.orderId, 'Pedido');
   const pool = deps.db || await defaultPool();
-  return withOrderLock(pool, orderId, async (db) => {
-    const { order, items, suggestion } = await loadOrder(db, orderId);
-    const blocker = blockerFor(order, suggestion);
-    if (blocker) throw new DinsidesError(blocker, 409);
-    const row = await activeAccountFor(db, order);
-    assertLiveWritesAllowed(row, deps.env);
-    const { account, draft } = draftFor(order, items, row, { ...input, now: deps.now?.() });
-    const attempt = nextAttempt(order);
-    const idempotencyKey = creationKey(orderId, attempt);
-    let created;
-    let adopted = false;
-    try {
-      const response = await clientFor(row, deps).crearEnvio(draft.body, idempotencyKey);
-      created = response.data;
-    } catch (error) {
-      if (error instanceof DinsidesApiError && error.code === 'REFERENCIA_DUPLICADA' && error.codigoExistente) {
-        created = { codigo: error.codigoExistente, estado: 'registrado', referencia_externa: draft.body.referencia_externa };
-        adopted = true;
-      } else {
-        throw friendly(error);
-      }
+  return withOrderLock(pool, orderId, (db) => createShipmentWithLock(db, orderId, input, deps));
+}
+
+async function createShipmentWithLock(db, orderId, input, deps) {
+  const { order, items, suggestion } = await loadOrder(db, orderId);
+  if (order.channel_code === 'manual' && hasOpenShipment(order)) {
+    return { ok: true, orderId, shipment: shipmentState(order), fulfillmentStatus: order.fulfillment_status, readyError: null };
+  }
+  requireManualScheduleElapsed(order, deps.now?.() || new Date());
+  const blocker = blockerFor(order, suggestion);
+  if (blocker) throw new DinsidesError(blocker, 409);
+  const row = await linkAccountFor(db, order);
+  assertLiveWritesAllowed(row, deps.env);
+  const { account, draft } = draftFor(order, items, row, { ...input, now: deps.now?.() });
+  const attempt = nextAttempt(order);
+  const idempotencyKey = creationKey(orderId, attempt);
+  let created;
+  let adopted = false;
+  try {
+    const response = await clientFor(row, deps).crearEnvio(draft.body, idempotencyKey);
+    created = response.data;
+  } catch (error) {
+    if (error instanceof DinsidesApiError && error.code === 'REFERENCIA_DUPLICADA' && error.codigoExistente) {
+      created = { codigo: error.codigoExistente, estado: 'registrado', referencia_externa: draft.body.referencia_externa };
+      adopted = true;
+    } else {
+      throw friendly(error);
     }
-    const now = (deps.now?.() || new Date()).toISOString();
-    const previous = shipmentState(order);
-    const history = Array.isArray(order.metadata?.dinsides?.historial) ? order.metadata.dinsides.historial : [];
-    const shipment = {
-      codigo: created.codigo,
-      estado: created.estado || 'registrado',
-      estadoEn: now,
-      modo: account.mode,
-      referenciaExterna: created.referencia_externa || draft.body.referencia_externa,
-      fechaEnvio: created.fecha_envio || draft.body.fecha_envio,
-      turno: created.turno ?? draft.body.recojo.turno,
-      precio: created.precio || null,
-      tamano: draft.body.tamano,
-      distrito: draft.body.direccion.distrito,
-      recojo: draft.body.recojo.direccion,
-      intento: attempt,
-      trackingUrl: dinsidesTrackingUrl(created.codigo),
-      adoptado: adopted || undefined,
-      creadoEn: now,
-      creadoPor: input.actor || null,
-      historial: previous ? [...history, { codigo: previous.codigo, estado: previous.estado, anuladoEn: previous.anuladoEn || null }] : history,
-    };
-    // La línea de tiempo empieza de cero con cada envío; el anterior queda en `historial`.
-    shipment.estados = [timelineEntry(shipment.estado, now, 'zentofact')];
-    await db.query(
-      `update orders set
-         metadata = metadata || jsonb_build_object('dinsides', $2::jsonb),
-         shipping = shipping || jsonb_build_object('carrier', $3::text),
-         updated_at = now()
-       where id=$1`,
-      [orderId, JSON.stringify(shipment), DINSIDES_CARRIER],
-    );
-    await recordEvent(db, orderId, 'order.dinsides_created', `dinsides.created:${shipment.codigo}`, input.actor, {
-      codigo: shipment.codigo,
-      modo: shipment.modo,
-      fechaEnvio: shipment.fechaEnvio,
-      turno: shipment.turno,
-      precio: shipment.precio,
-      adoptado: adopted,
-    });
-    // Como «Marcar listo» de Falabella: con el envío creado, el pedido queda
-    // listo para enviar (confirma y marca listo; la tienda recibe los avisos).
-    let fulfillmentStatus = order.fulfillment_status;
-    let readyError = null;
-    try {
-      // Confirmar y luego Listo, en orden: así el pedido queda «confirmado» y la
-      // tienda recibe los dos avisos, igual que con los botones de la bandeja.
-      const markStep = deps.markStep || markStoreOrderStep;
-      await markStep({ orderId, step: 'confirm', markedBy: input.actor || null });
-      const ready = await markStep({ orderId, step: 'ready', markedBy: input.actor || null });
-      fulfillmentStatus = ready?.fulfillmentStatus || fulfillmentStatus;
-    } catch (error) {
-      // El envío ya existe en Dinsides; el paso se puede marcar después a mano.
-      readyError = error?.message || 'No se pudo marcar listo.';
-    }
-    return { ok: true, orderId, shipment, fulfillmentStatus, readyError };
+  }
+  const now = (deps.now?.() || new Date()).toISOString();
+  const previous = shipmentState(order);
+  const history = Array.isArray(order.metadata?.dinsides?.historial) ? order.metadata.dinsides.historial : [];
+  const shipment = {
+    codigo: created.codigo,
+    estado: created.estado || 'registrado',
+    estadoEn: now,
+    modo: account.mode,
+    referenciaExterna: created.referencia_externa || draft.body.referencia_externa,
+    fechaEnvio: created.fecha_envio || draft.body.fecha_envio,
+    turno: created.turno ?? draft.body.recojo.turno,
+    precio: created.precio || null,
+    tamano: draft.body.tamano,
+    distrito: draft.body.direccion.distrito,
+    recojo: draft.body.recojo.direccion,
+    intento: attempt,
+    trackingUrl: dinsidesTrackingUrl(created.codigo),
+    empresaId: Number(row.company_id),
+    cobro: draft.body.cobro,
+    adoptado: adopted || undefined,
+    creadoEn: now,
+    creadoPor: input.actor || null,
+    historial: previous ? [...history, { codigo: previous.codigo, estado: previous.estado, anuladoEn: previous.anuladoEn || null }] : history,
+  };
+  // La línea de tiempo empieza de cero con cada envío; el anterior queda en `historial`.
+  shipment.estados = [timelineEntry(shipment.estado, now, 'zentofact')];
+  await db.query(
+    `update orders set
+       metadata = metadata || jsonb_build_object('dinsides', $2::jsonb),
+       shipping = shipping || jsonb_build_object('carrier', $3::text),
+       updated_at = now()
+     where id=$1`,
+    [orderId, JSON.stringify(shipment), DINSIDES_CARRIER],
+  );
+  await recordEvent(db, orderId, 'order.dinsides_created', `dinsides.created:${shipment.codigo}`, input.actor, {
+    codigo: shipment.codigo,
+    modo: shipment.modo,
+    fechaEnvio: shipment.fechaEnvio,
+    turno: shipment.turno,
+    precio: shipment.precio,
+    adoptado: adopted,
   });
+  // Como «Marcar listo» de Falabella: con el envío creado, el pedido queda
+  // listo para enviar (confirma y marca listo; la tienda recibe los avisos).
+  let fulfillmentStatus = order.fulfillment_status;
+  let readyError = null;
+  // La venta registrada ya nace lista para enviar; el despacho de la tienda no aplica.
+  if (!usesStoreFulfillment(order)) return { ok: true, orderId, shipment, fulfillmentStatus, readyError };
+  try {
+    // Confirmar y luego Listo, en orden: así el pedido queda «confirmado» y la
+    // tienda recibe los dos avisos, igual que con los botones de la bandeja.
+    const markStep = deps.markStep || markStoreOrderStep;
+    await markStep({ orderId, step: 'confirm', markedBy: input.actor || null });
+    const ready = await markStep({ orderId, step: 'ready', markedBy: input.actor || null });
+    fulfillmentStatus = ready?.fulfillmentStatus || fulfillmentStatus;
+  } catch (error) {
+    // El envío ya existe en Dinsides; el paso se puede marcar después a mano.
+    readyError = error?.message || 'No se pudo marcar listo.';
+  }
+  return { ok: true, orderId, shipment, fulfillmentStatus, readyError };
 }
 
 export async function cancelDinsidesShipment(input = {}, deps = {}) {
@@ -536,7 +564,7 @@ export async function cancelDinsidesShipment(input = {}, deps = {}) {
     const shipment = shipmentState(order);
     if (!shipment || shipment.estado === 'anulado') throw new DinsidesError('El pedido no tiene un envío vigente en Dinsides.', 409);
     if (!OPEN_STATES.includes(shipment.estado)) throw new DinsidesError(`El envío está ${shipment.estado}: ya no se puede anular.`, 409);
-    const row = await activeAccountFor(db, order);
+    const row = await linkAccountFor(db, order);
     assertLiveWritesAllowed(row, deps.env);
     let result;
     try {
@@ -577,7 +605,7 @@ export async function dinsidesLabel(input = {}, deps = {}) {
   const { order } = await loadOrder(db, orderId);
   const shipment = shipmentState(order);
   if (!shipment || shipment.estado === 'anulado') throw new DinsidesError('El pedido no tiene un envío vigente en Dinsides.', 404);
-  const row = await accountRow(db, Number(order.company_id));
+  const row = await accountRow(db, Number(order.company_id ?? shipment.empresaId));
   if (!row) throw new DinsidesError('La empresa del pedido no tiene Dinsides conectado.', 404);
   try {
     const buffer = await clientFor(row, deps).etiqueta(shipment.codigo, formato);
@@ -616,6 +644,30 @@ export function normalizeDinsidesCode(value) {
   return code;
 }
 
+/** Canales cuyos pedidos se asocian a un envío de Dinsides: tienda web y ventas registradas a mano. */
+const LINKABLE_CHANNELS = ['external', 'manual'];
+
+/** Usa los pasos y avisos de despacho de la tienda web. */
+function usesStoreFulfillment(order) {
+  return String(order?.channel_code || 'external') !== 'manual';
+}
+
+/**
+ * Cuenta de Dinsides para asociar: la de la empresa del pedido o, en una venta
+ * manual sin empresa, la única cuenta activa.
+ */
+async function linkAccountFor(db, order) {
+  if (order.company_id != null) return activeAccountFor(db, order);
+  const rows = (await db.query('select * from dinsides_accounts where active order by company_id')).rows;
+  if (rows.length === 1) return rows[0];
+  throw new DinsidesError(
+    rows.length
+      ? 'El pedido no tiene empresa y hay varias cuentas de Dinsides: asígnale un vendedor antes de asociar.'
+      : 'No hay una cuenta de Dinsides conectada. Conéctala en Empresas → Canales → Dinsides.',
+    409,
+  );
+}
+
 function orderReference(order) {
   return String(order?.external_order_number ?? '').trim().replace(/^#/, '').toUpperCase();
 }
@@ -632,8 +684,9 @@ export async function linkDinsidesShipment(input = {}, deps = {}) {
   const pool = deps.db || await defaultPool();
   return withOrderLock(pool, orderId, async (db) => {
     const { order } = await loadOrder(db, orderId);
-    if (String(order.channel_code) !== 'external') {
-      throw new DinsidesError('Solo los pedidos de la tienda web se asocian a un envío de Dinsides.', 409);
+    requireManualScheduleElapsed(order, deps.now?.() || new Date());
+    if (!LINKABLE_CHANNELS.includes(String(order.channel_code))) {
+      throw new DinsidesError('Solo los pedidos de la tienda web y las ventas registradas se asocian a un envío de Dinsides.', 409);
     }
     if (order.order_status === 'cancelled' || order.fulfillment_status === 'cancelled') {
       throw new DinsidesError('El pedido está cancelado.', 409);
@@ -645,7 +698,7 @@ export async function linkDinsidesShipment(input = {}, deps = {}) {
         409,
       );
     }
-    const row = await activeAccountFor(db, order);
+    const row = await linkAccountFor(db, order);
     let remote;
     try {
       remote = await clientFor(row, deps).consultarEnvio(codigo);
@@ -688,6 +741,8 @@ export async function linkDinsidesShipment(input = {}, deps = {}) {
       asociado: true,
       asociadoEn: now,
       asociadoPor: input.actor || null,
+      // Empresa de la cuenta: la venta manual sin empresa la necesita para sincronizar y bajar la etiqueta.
+      empresaId: Number(row.company_id),
       trackingUrl,
       intento: nextAttempt(order),
       historial: previous && previous.codigo !== codigo
@@ -712,7 +767,8 @@ export async function linkDinsidesShipment(input = {}, deps = {}) {
     let advanced = 0;
     let fulfillmentStatus = order.fulfillment_status;
     let advanceError = null;
-    for (const step of stepsForState(estado, order.fulfillment_status)) {
+    const steps = usesStoreFulfillment(order) ? stepsForState(estado, order.fulfillment_status) : [];
+    for (const step of steps) {
       try {
         const result = await (deps.markStep || markStoreOrderStep)({
           orderId,
@@ -795,9 +851,12 @@ async function syncAccountStatuses(db, row, deps) {
   }
   if (!states.size) return { updated: 0, advanced: 0 };
   const orders = (await db.query(
-    `select id, fulfillment_status, metadata
-     from orders
-     where company_id=$1 and metadata ? 'dinsides' and metadata->'dinsides'->>'codigo' = any($2::text[])`,
+    `select o.id, o.fulfillment_status, o.payment_status, o.metadata, ch.code as channel_code
+     from orders o
+     left join order_channel_accounts a on a.id=o.channel_account_id
+     left join order_channels ch on ch.id=a.channel_id
+     where coalesce(o.company_id, (o.metadata->'dinsides'->>'empresaId')::int)=$1
+       and o.metadata ? 'dinsides' and o.metadata->'dinsides'->>'codigo' = any($2::text[])`,
     [row.company_id, [...states.keys()]],
   )).rows;
   let updated = 0;
@@ -805,7 +864,9 @@ async function syncAccountStatuses(db, row, deps) {
   for (const order of orders) {
     const shipment = shipmentState(order);
     const estado = states.get(shipment.codigo);
-    if (!estado || estado === shipment.estado) continue;
+    const needsPayment = estado === 'entregado' && order.payment_status === 'pending'
+      && order.channel_code === 'manual' && shipment.cobro?.metodo === 'efectivo' && Number(shipment.cobro.monto) > 0;
+    if (!estado || (estado === shipment.estado && !needsPayment)) continue;
     // El listado trae solo el estado actual; el detalle trae las horas reales.
     const remoteTimeline = await Promise.resolve()
       .then(() => client.consultarEnvio(shipment.codigo))
@@ -837,25 +898,66 @@ export async function applyDinsidesState(db, order, estado, fuente, deps = {}, {
   const estadoEn = lastRemote?.en || now;
   const fresh = remote.filter((item) => !known.has(`${item.estado}|${item.en}`));
   const entries = lastRemote ? fresh : [...fresh, timelineEntry(estado, now, fuente)];
-  await db.query(
-    `update orders set metadata = jsonb_set(
-       metadata, '{dinsides}',
-       (metadata->'dinsides') || $2::jsonb
-         || jsonb_build_object('estados', coalesce(metadata->'dinsides'->'estados', '[]'::jsonb) || $3::jsonb)
-     ), updated_at=now()
-     where id=$1`,
-    [order.id, JSON.stringify({ estado, estadoEn }), JSON.stringify(entries)],
+  const delivered = order.channel_code === 'manual' && estado === 'entregado';
+  const cash = shipment.cobro?.metodo === 'efectivo' ? Number(shipment.cobro.monto) : 0;
+  const payment = delivered && cash > 0;
+  const applyState = estado !== shipment.estado;
+  const nextFulfillment = delivered ? 'delivered'
+    : order.channel_code === 'manual' && estado === 'en_ruta' ? 'shipped' : null;
+  const { rows, rowCount } = await db.query(
+    `with current as (
+       select id, payment_status, order_status, fulfillment_status from orders
+       where id=$1 and metadata->'dinsides'->>'codigo'=$4
+         and metadata->'dinsides'->>'estado'=$9 for update
+     ), updated as (
+       update orders o set
+         metadata = jsonb_set(o.metadata, '{dinsides}', (o.metadata->'dinsides') || $2::jsonb
+           || jsonb_build_object('estados', coalesce(o.metadata->'dinsides'->'estados', '[]'::jsonb) || $3::jsonb))
+           || case when $5 and current.payment_status='pending'
+                       and current.order_status not in ('cancelled', 'failed')
+                       and current.fulfillment_status not in ('cancelled', 'returned', 'failed')
+              then jsonb_build_object('paidAt', $6::text, 'receivedBy', 'Dinsides')
+              else '{}'::jsonb end,
+         payment_status = case when $5 and current.payment_status='pending'
+                                  and current.order_status not in ('cancelled', 'failed')
+                                  and current.fulfillment_status not in ('cancelled', 'returned', 'failed')
+                              then 'paid' else current.payment_status end,
+         order_status = case when $8::text='delivered' and current.order_status in ('new', 'confirmed')
+                                  and current.fulfillment_status in ('ready_to_ship', 'shipped')
+                             then 'completed' else current.order_status end,
+         fulfillment_status = case when $8::text is not null and current.order_status in ('new', 'confirmed')
+                                      and (current.fulfillment_status='ready_to_ship'
+                                           or ($8::text='delivered' and current.fulfillment_status='shipped'))
+                                   then $8 else current.fulfillment_status end,
+         updated_at=now()
+       from current where o.id=current.id
+       returning o.id, o.fulfillment_status, o.payment_status, current.payment_status as previous_payment
+     ), payment_event as (
+       insert into order_events (order_id, event_type, source, idempotency_key, previous_values, new_values, payload)
+       select id, 'order.payment_recorded', 'sync', 'dinsides.paid:' || $4,
+              '{"paymentStatus":"pending"}', '{"paymentStatus":"paid"}',
+              jsonb_build_object('codigo', $4, 'paymentMethod', 'efectivo', 'amount', $7::numeric, 'receivedBy', 'Dinsides')
+       from updated where payment_status='paid' and previous_payment='pending'
+       on conflict (order_id, idempotency_key) do nothing
+     )
+     select fulfillment_status from updated`,
+    [
+      order.id, JSON.stringify(applyState ? { estado, estadoEn } : {}), JSON.stringify(applyState ? entries : []),
+      shipment.codigo, payment, estadoEn, cash, nextFulfillment, shipment.estado,
+    ],
   );
-  await recordEvent(db, order.id, 'order.dinsides_state', `dinsides.state:${shipment.codigo}:${estado}:${estadoEn}`, actor || null, {
+  if (rowCount === 0) return { shipment, advanced: 0, fulfillmentStatus: order.fulfillment_status };
+  if (applyState) await recordEvent(db, order.id, 'order.dinsides_state', `dinsides.state:${shipment.codigo}:${estado}:${estadoEn}`, actor || null, {
     codigo: shipment.codigo,
     estado,
     anterior: shipment.estado,
     fuente,
   });
   let advanced = 0;
-  let fulfillmentStatus = order.fulfillment_status;
+  let fulfillmentStatus = rows[0]?.fulfillment_status || order.fulfillment_status;
   const trackingUrl = shipment.trackingUrl || dinsidesTrackingUrl(shipment.codigo);
-  for (const step of stepsForState(estado, order.fulfillment_status)) {
+  const steps = usesStoreFulfillment(order) ? stepsForState(estado, order.fulfillment_status) : [];
+  for (const step of steps) {
     try {
       const result = await (deps.markStep || markStoreOrderStep)({
         orderId: order.id,
@@ -874,7 +976,7 @@ export async function applyDinsidesState(db, order, estado, fuente, deps = {}, {
     }
   }
   return {
-    shipment: { ...shipment, estado, estadoEn, estados: [...timelineOf(shipment), ...entries] },
+    shipment: applyState ? { ...shipment, estado, estadoEn, estados: [...timelineOf(shipment), ...entries] } : shipment,
     advanced,
     fulfillmentStatus,
   };
@@ -993,6 +1095,52 @@ export async function autoCreateDinsidesShipments(deps = {}) {
   return summary;
 }
 
+export async function createScheduledManualDinsidesShipments(deps = {}) {
+  const pool = deps.db || await defaultPool();
+  const now = deps.now?.() || new Date();
+  const candidates = (await pool.query(
+    `select o.id from orders o
+     join order_channel_accounts a on a.id=o.channel_account_id
+     join order_channels ch on ch.id=a.channel_id
+     where ch.code='manual' and o.shipping->>'carrier'='dinsides' and o.shipping->>'type'='envio'
+       and o.order_status not in ('cancelled', 'failed')
+       and o.fulfillment_status in ('pending', 'preparing', 'ready_to_ship')
+       and not (o.metadata ? 'dinsides')
+       and (o.metadata->'dinsidesAuto'->>'programadoPara')::timestamptz <= $1::timestamptz
+       and coalesce(o.metadata->'dinsidesAuto'->>'final', 'false') <> 'true'
+     order by o.metadata->'dinsidesAuto'->>'programadoPara', o.id
+     limit $2`,
+    [now.toISOString(), AUTO_BATCH],
+  )).rows;
+  let created = 0;
+  for (const { id } of candidates) {
+    try {
+      await withOrderLock(pool, id, async (db) => {
+        const { order } = await loadOrder(db, id);
+        const auto = order.metadata?.dinsidesAuto;
+        if (!auto?.programadoPara || Date.parse(auto.programadoPara) > now.getTime()
+          || auto.final || shipmentState(order) || order.order_status === 'cancelled'
+          || order.shipping?.carrier !== DINSIDES_CARRIER || order.shipping?.type !== 'envio') return;
+        try {
+          await createShipmentWithLock(db, id, { actor: AUTO_ACTOR }, deps);
+          created += 1;
+        } catch (error) {
+          const intentos = (auto.intentos || 0) + 1;
+          await markAuto(db, id, {
+            intentos,
+            final: autoGiveUp(error) || error?.status === 424 || intentos >= AUTO_MAX_ATTEMPTS,
+            error: String(error?.message || error).slice(0, 300),
+            en: now.toISOString(),
+          });
+        }
+      });
+    } catch (error) {
+      if (error?.status !== 409) throw error;
+    }
+  }
+  return created;
+}
+
 /** Motivo de anulación para pedidos cancelados: «POR TIENDA» si existe, si no el primero. */
 export function autoCancelReason(cancelReasons = []) {
   const list = Array.isArray(cancelReasons) ? cancelReasons : [];
@@ -1014,7 +1162,7 @@ export async function autoCancelDinsidesShipments(deps = {}) {
     if (!motivo) continue;
     const orders = (await db.query(
       `select id from orders
-       where company_id=$1
+       where coalesce(company_id, (metadata->'dinsides'->>'empresaId')::int)=$1
          and (order_status='cancelled' or fulfillment_status='cancelled')
          and metadata->'dinsides'->>'estado' = 'registrado'
          and coalesce(metadata->'dinsidesAuto'->>'anulacionFallida', 'false') <> 'true'
@@ -1042,7 +1190,8 @@ export function dinsidesWorkerLoops() {
       name: 'dinsides-automatico',
       intervalMs: AUTO_EVERY_MS,
       work: async () => {
-        const result = { ...await autoCreateDinsidesShipments(), ...await autoCancelDinsidesShipments() };
+        const manualCreated = await createScheduledManualDinsidesShipments();
+        const result = { manualCreated, ...await autoCreateDinsidesShipments(), ...await autoCancelDinsidesShipments() };
         if (Object.values(result).some(Boolean)) console.log('[dinsides] automático:', JSON.stringify(result));
         return result;
       },
