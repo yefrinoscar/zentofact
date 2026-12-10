@@ -168,6 +168,9 @@ export function createMedusaClient({
     markDelivered(orderId, fulfillmentId) {
       return request('POST', `/admin/orders/${enc(orderId)}/fulfillments/${enc(fulfillmentId)}/mark-as-delivered`, { body: {} });
     },
+    updateOrder(orderId, body) {
+      return request('POST', `/admin/orders/${enc(orderId)}`, { body });
+    },
     confirmOrder(orderId) {
       return request('POST', `/admin/orders/${enc(orderId)}/confirm`, { body: {} });
     },
@@ -176,6 +179,15 @@ export function createMedusaClient({
     },
     listInventoryItems(query) {
       return request('GET', '/admin/inventory-items', { query });
+    },
+    listProducts(query) {
+      return request('GET', '/admin/products', { query });
+    },
+    async getProduct(id, fields) {
+      return (await request('GET', `/admin/products/${enc(id)}`, { query: fields ? { fields } : undefined })).product;
+    },
+    updateProduct(id, body) {
+      return request('POST', `/admin/products/${enc(id)}`, { body });
     },
     listReservations(query) {
       return request('GET', '/admin/reservations', { query });

@@ -104,8 +104,12 @@ import {
   managedOrderListRows,
   deliveryLabel,
   deliveryShowsAsTag,
-  managedOrderSearchIgnoresDate,
+  managedOrderListIgnoresDate,
   managedOrdersDateAfterDayChange,
+  managedOrderPeriodIsDay,
+  managedOrderPeriodLabel,
+  resolveManagedOrderPeriod,
+  managedOrdersFooterLabel,
   managedOrdersEmptyHint,
   managedOrdersEmptyTitle,
   managedOrdersSearchHelper,
@@ -116,6 +120,7 @@ import {
 import { registeredFromMisVentasState, saleSavedSnackbarMessage } from '../lib/sale-feedback';
 import { todayInLima } from '../lib/documentDateRange';
 import DayStrip from '../components/DayStrip';
+import OrderPeriodPicker from '../components/OrderPeriodPicker';
 import { OrdersVirtualTable } from '../components/OrdersVirtualTable';
 import { OrderSyncIssues } from '../components/OrderSyncIssues';
 import { orderSyncIssues } from '../lib/order-sync-issues';
@@ -1001,6 +1006,7 @@ function productImageSrc(url?: string | null, shopSku?: string | null, sku?: str
 }
 
 function dayLabel(date: string, today = todayInLima()) {
+  if (!managedOrderPeriodIsDay(date)) return managedOrderPeriodLabel(date, today).toLowerCase();
   if (date === today) return 'hoy';
   return new Intl.DateTimeFormat('es-PE', { day: 'numeric', month: 'short' }).format(new Date(`${date}T12:00:00`));
 }
@@ -1097,12 +1103,13 @@ export default function PedidosMulticanal() {
     stage,
     date,
     search: submittedSearch,
-  }), [channelCode, date, stage, submittedSearch]);
+    today,
+  }), [channelCode, date, stage, submittedSearch, today]);
   const summaryFilters = useMemo(
-    () => buildManagedOrderSummaryFilters({ date, search: submittedSearch }),
-    [date, submittedSearch],
+    () => buildManagedOrderSummaryFilters({ date, search: submittedSearch, today }),
+    [date, submittedSearch, today],
   );
-  const searchIgnoresDate = managedOrderSearchIgnoresDate(submittedSearch);
+  const searchIgnoresDate = managedOrderListIgnoresDate({ date, search: submittedSearch });
   const ordersQuery = useQuery({
     queryKey: ['managed-orders', orderFilters],
     queryFn: () => api.listManagedOrders(orderFilters),
@@ -1760,7 +1767,14 @@ export default function PedidosMulticanal() {
         />
       )}
       <div className="flex flex-col gap-3 md:flex-row md:items-center md:gap-6">
-        <DayStrip value={date} onChange={setDate} max={today} className="min-w-0 md:flex-1" />
+        <DayStrip
+          value={date}
+          onChange={setDate}
+          max={today}
+          range={managedOrderPeriodIsDay(date) ? null : resolveManagedOrderPeriod(date, today)}
+          leading={<OrderPeriodPicker value={date} today={today} onChange={setDate} />}
+          className="min-w-0 md:flex-1"
+        />
         <div className="flex shrink-0 items-center gap-2">
           <Button
             type="button"
@@ -1866,7 +1880,7 @@ export default function PedidosMulticanal() {
         footer={(
           <p className="inline-flex items-center gap-2 text-sm text-muted-foreground">
             {fetching && <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" />}
-            {totalCount} {totalCount === 1 ? 'pedido' : 'pedidos'}
+            {managedOrdersFooterLabel(orders.length, totalCount)}
           </p>
         )}
       />

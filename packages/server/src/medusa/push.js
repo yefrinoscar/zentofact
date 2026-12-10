@@ -63,6 +63,29 @@ export function shipmentLabels(progress = {}) {
   return [{ tracking_number: trackingNumber, tracking_url: trackingUrl || '#', label_url: '#' }];
 }
 
+/**
+ * Guía del courier que el cliente puede seguir antes de que el paquete salga:
+ * el envío Dinsides vigente del pedido. Medusa solo acepta guías al marcar
+ * enviado, así que va en `metadata.zentofact_tracking` del pedido y la página
+ * de seguimiento de la tienda la muestra hasta que exista el envío.
+ */
+export function courierTracking(row) {
+  const dinsides = row?.metadata?.dinsides;
+  const number = String(dinsides?.codigo || '').trim();
+  if (!number || dinsides?.estado === 'anulado') return null;
+  const url = String(dinsides.trackingUrl || '').trim();
+  return { carrier: 'dinsides', number, url: /^https:\/\//.test(url) ? url : null };
+}
+
+/** Cambio de `metadata.zentofact_tracking` para Medusa, o null si ya está al día. '' borra la clave. */
+export function trackingMetadataPatch(row, orderMetadata = {}) {
+  const wanted = courierTracking(row);
+  const current = orderMetadata?.zentofact_tracking || null;
+  if (!wanted) return current ? { zentofact_tracking: '' } : null;
+  if (current?.number === wanted.number && (current?.url || null) === wanted.url) return null;
+  return { zentofact_tracking: wanted };
+}
+
 function finite(value) {
   if (value == null || value === '') return null;
   const n = Number(value);
@@ -200,6 +223,11 @@ export async function convergeFulfillment(client, row, { confirm = false } = {})
     if (confirm && pass === 0 && !order?.metadata?.confirmed_at) {
       await client.confirmOrder(row.external_order_id);
       done.push('confirm');
+    }
+    const trackingPatch = pass === 0 ? trackingMetadataPatch(row, order?.metadata || {}) : null;
+    if (trackingPatch) {
+      await client.updateOrder(row.external_order_id, { metadata: trackingPatch });
+      done.push('tracking');
     }
     const profileByOption = await shippingProfiles(client, order, profiles);
     const actions = planConvergence(order, { target, pickup, labels, profileByOption });

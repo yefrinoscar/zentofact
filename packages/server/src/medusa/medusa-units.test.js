@@ -13,6 +13,7 @@ import {
 import { nextCursor, pollWindows, resolvePickup } from './poller.js';
 import { convergeFulfillment, documentBody, planConvergence, shipmentLabels } from './push.js';
 import { batchBody, buildStockRows, targetStocked } from './stock.js';
+import { desiredShippingType, shippingTypeMetadata } from './shipping-type.js';
 
 function medusaOrder(overrides = {}) {
   return {
@@ -385,4 +386,24 @@ test('convergencia: confirma en la tienda antes de despachar si aún no está co
   // Ya confirmado: no se vuelve a llamar.
   await convergeFulfillment(client, { ...row, order_status: 'completed', fulfillment_status: 'delivered' }, { confirm: true });
   assert.equal(calls.filter((call) => call[0] === 'confirm').length, 1);
+});
+
+test('tipo de envío: se copia por SKU y conserva la demás metadata', () => {
+  const typeBySku = new Map([['A-1', 'courier'], ['A-2', 'courier'], ['B-1', 'express'], ['C-1', null]]);
+  const product = (skus, metadata = {}) => ({ id: 'prod', metadata, variants: skus.map((sku) => ({ sku })) });
+
+  assert.equal(desiredShippingType(product(['A-1', 'A-2', 'NO-ZF']), typeBySku), 'courier');
+  assert.equal(desiredShippingType(product(['B-1']), typeBySku), 'express');
+  assert.equal(desiredShippingType(product(['C-1']), typeBySku), null);
+  // Variantes con tipos distintos: vacío, la tienda cobra la tarifa normal.
+  assert.equal(desiredShippingType(product(['A-1', 'B-1']), typeBySku), null);
+  // Ninguna variante en Zentofact: no se toca.
+  assert.equal(desiredShippingType(product(['NO-ZF']), typeBySku), undefined);
+  assert.equal(shippingTypeMetadata(product(['NO-ZF'], { shipping_type: 'courier' }), typeBySku), null);
+
+  assert.deepEqual(shippingTypeMetadata(product(['A-1'], { sold_out_draft: true }), typeBySku), { sold_out_draft: true, shipping_type: 'courier' });
+  assert.equal(shippingTypeMetadata(product(['A-1'], { shipping_type: 'Courier' }), typeBySku), null);
+  assert.deepEqual(shippingTypeMetadata(product(['C-1'], { shipping_type: 'courier' }), typeBySku), { shipping_type: '' });
+  assert.equal(shippingTypeMetadata(product(['C-1'], {}), typeBySku), null);
+  assert.equal(shippingTypeMetadata({ id: 'prod', metadata: null, variants: [{ sku: 'C-1' }] }, typeBySku), null);
 });

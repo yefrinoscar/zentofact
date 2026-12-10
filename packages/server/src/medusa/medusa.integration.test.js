@@ -110,6 +110,7 @@ function createFakeMedusa() {
       so_pickup: { id: 'so_pickup', name: 'Recojo', shipping_profile_id: 'sp_default', service_zone: { fulfillment_set: { type: 'pickup' } } },
     },
     inventoryItems: [],
+    products: [],
     reservations: [],
     documents: new Map(),
     failures: [],
@@ -239,6 +240,25 @@ function createFakeMedusa() {
       const items = state.inventoryItems.filter((item) => !skus.length || skus.includes(item.sku));
       if (offset > 0 && !url.searchParams.get('order')) return send(res, 400, { message: 'fake: paginar sin order no es estable' });
       return ok({ inventory_items: pick(items.slice(offset, offset + limit)) });
+    }
+    if (req.method === 'GET' && path === '/admin/products') {
+      const offset = Number(url.searchParams.get('offset') || 0);
+      const limit = Number(url.searchParams.get('limit') || 20);
+      if (offset > 0 && !url.searchParams.get('order')) return send(res, 400, { message: 'fake: paginar sin order no es estable' });
+      return ok({ products: pick(state.products.slice(offset, offset + limit)) });
+    }
+    if (req.method === 'GET' && (match = path.match(/^\/admin\/products\/([^/]+)$/))) {
+      const product = state.products.find((candidate) => candidate.id === match[1]);
+      if (!product) return send(res, 404, { message: 'product not found' });
+      return ok({ product: pick(product) });
+    }
+    if (req.method === 'POST' && (match = path.match(/^\/admin\/products\/([^/]+)$/))) {
+      const product = state.products.find((candidate) => candidate.id === match[1]);
+      if (!product) return send(res, 404, { message: 'product not found' });
+      // Como Medusa: `metadata` reemplaza la metadata completa.
+      if (body.metadata !== undefined) product.metadata = body.metadata;
+      if (body.status !== undefined) product.status = body.status;
+      return ok({ product: structuredClone(product) });
     }
     if (req.method === 'GET' && path === '/admin/reservations') {
       const ids = url.searchParams.getAll('inventory_item_id[]');
@@ -570,8 +590,28 @@ test('PostgreSQL real: Tienda Medusa de punta a punta (conexión, pedidos, despa
         { id: 'res_1', inventory_item_id: 'iitem_abc', location_id: 'sloc_1', line_item_id: 'li_not_ingested', quantity: 2 },
         { id: 'res_2', inventory_item_id: 'iitem_abc', location_id: 'sloc_1', line_item_id: known, quantity: 1 },
       );
+      // Tipo de envío → metadata del producto en la tienda, aunque el stock esté en pausa.
+      state.products.push(
+        { id: 'prod_abc', metadata: { sold_out_draft: true }, variants: [{ sku: 'ABC-1' }] },
+        { id: 'prod_other', metadata: { shipping_type: 'courier' }, variants: [{ sku: 'NO-EN-ZF' }] },
+      );
+      await db.query(`update products set shipping_type='courier', updated_at=now() where id=$1`, [product.id]);
       const paused = await syncMedusaStockAccount(db, accountId);
       assert.equal(paused.skipped, 'stock en pausa');
+      assert.deepEqual(state.products[0].metadata, { sold_out_draft: true, shipping_type: 'courier' });
+      // Un producto que no está en Zentofact no se toca.
+      assert.deepEqual(state.products[1].metadata, { shipping_type: 'courier' });
+      const productWrites = () => callsTo(/^\/admin\/products\//).length;
+      assert.equal(productWrites(), 1);
+      // Sin cambios en Zentofact no vuelve a recorrer ni escribir.
+      const listsBefore = callsTo(/^\/admin\/products$/, 'GET').length;
+      await syncMedusaStockAccount(db, accountId);
+      assert.equal(callsTo(/^\/admin\/products$/, 'GET').length, listsBefore);
+      // Quitar el tipo en Zentofact lo vacía en la tienda (cobra la tarifa normal).
+      await db.query(`update products set shipping_type=null, updated_at=now() where id=$1`, [product.id]);
+      await syncMedusaStockAccount(db, accountId);
+      assert.deepEqual(state.products[0].metadata, { sold_out_draft: true, shipping_type: '' });
+      assert.equal(productWrites(), 2);
       const inventory = (await db.query(
         `select quantity_on_hand - quantity_reserved - coalesce(quantity_pending_return, 0) as available
          from product_inventory where product_id=$1`,
@@ -861,6 +901,135 @@ test('PostgreSQL real: Tienda Medusa de punta a punta (conexión, pedidos, despa
       )).rows;
       assert.deepEqual(endpoints.map((row) => [row.transport, row.active]), [['medusa', true], ['webhook', true]]);
       await db.query(`update integration_endpoints set active=false where channel_account_id=$1 and transport='webhook'`, [accountId]);
+    });
+
+    await t.test('publicaciones Medusa: sync, asociar, switch de publicación y stock por la asociación', async () => {
+      const { syncMedusaListingsAccount } = await import('./listings.js');
+      const { updateMarketplacePublication } = await import('../catalog/marketplace-publication.js');
+      const listingService = await import('../catalog/listing-service.js');
+      const { listLiveAssociationCandidates } = await import('../catalog/association-candidate-service.js');
+      const listingOf = async (sku) => (await db.query(
+        `select * from product_listings where channel_code='medusa' and company_id=$1 and seller_sku=$2`, [company.id, sku],
+      )).rows[0];
+
+      // prod_abc (SKU = main_sku ABC-1) y prod_assoc (SKU de la tienda distinto del main_sku de Zentofact).
+      Object.assign(state.products[0], {
+        title: 'Polo', handle: 'polo', status: 'published',
+        variants: [{ id: 'variant_abc', sku: 'ABC-1', title: 'Default', prices: [{ amount: 59.9, currency_code: 'pen' }] }],
+      });
+      state.products[0].metadata = { ...state.products[0].metadata, sold_out_draft: true };
+      state.products.push({
+        id: 'prod_assoc', title: 'Taza', handle: 'taza', status: 'published', metadata: {},
+        variants: [
+          { id: 'variant_assoc', sku: 'LIMBO-ASSOC', title: 'Roja', prices: [{ amount: 25, currency_code: 'pen' }] },
+          { id: 'variant_assoc_2', sku: 'LIMBO-ASSOC-2', title: 'Azul', prices: [] },
+        ],
+      });
+      state.inventoryItems.push({ id: 'iitem_assoc', sku: 'LIMBO-ASSOC', location_levels: [{ location_id: 'sloc_1', stocked_quantity: 0, reserved_quantity: 0 }] });
+      const assoc = (await db.query(`insert into products (main_sku, name) values ('ZF-ASSOC', 'Taza roja') returning id`)).rows[0];
+      await db.query('insert into product_inventory (product_id, quantity_on_hand) values ($1, 4)', [assoc.id]);
+
+      // Stock activo y conciliado antes de asociar: LIMBO-ASSOC aún no es de Zentofact.
+      await accounts.updateMedusaStore(db, company.id, accountId, { stockSync: 'on' });
+      assert.equal((await syncMedusaStockAccount(db, accountId, { forceReconcile: true })).reconciled, true);
+      assert.equal(state.inventoryItems.find((item) => item.id === 'iitem_assoc').location_levels[0].stocked_quantity, 0);
+
+      const sync = await syncMedusaListingsAccount(db, accountId, { force: true });
+      assert.equal(sync.created, 1);
+      assert.equal(sync.unmatched, 3); // LIMBO-ASSOC, LIMBO-ASSOC-2 y NO-EN-ZF
+      const abc = await listingOf('ABC-1');
+      assert.equal(Number(abc.product_id), Number(product.id));
+      assert.equal(Number(abc.channel_account_id), accountId);
+      assert.equal(abc.shop_sku, 'variant_abc');
+      assert.equal(abc.external_product_id, 'prod_abc');
+      assert.equal(abc.title, 'Polo');
+      assert.equal(abc.status, 'active');
+      assert.equal(abc.metadata.source, 'medusa');
+      assert.equal(abc.metadata.storeName, 'Limbo');
+      assert.equal(abc.metadata.isPublished, true);
+      assert.equal(abc.metadata.soldOutDraft, true);
+      assert.equal(abc.metadata.price, 59.9);
+      assert.equal(abc.metadata.url, `${backendUrl}/producto/polo`);
+      assert.ok((await db.query('select last_listings_sync_at from medusa_sync_state where channel_account_id=$1', [accountId])).rows[0].last_listings_sync_at);
+      // Al día: no vuelve a leer la tienda antes de 10 min.
+      assert.deepEqual(await syncMedusaListingsAccount(db, accountId), { skipped: 'al día' });
+
+      // Asociar: la variante sin main_sku aparece como candidata con su tienda.
+      const candidates = await listLiveAssociationCandidates(
+        { productId: assoc.id, channelCode: 'medusa' },
+        { db, listCompanies: async () => [{ id: company.id, activo: true, nombre: 'LIMBO' }], cache: new Map() },
+      );
+      const candidate = candidates.candidates.find((entry) => entry.sellerSku === 'LIMBO-ASSOC');
+      assert.ok(candidate);
+      assert.equal(candidate.channelAccountId, accountId);
+      assert.equal(candidate.externalProductId, 'prod_assoc');
+      assert.equal(candidate.title, 'Taza · Roja');
+      assert.equal(candidates.candidates.some((entry) => entry.sellerSku === 'ABC-1'), false);
+      await assert.rejects(
+        listingService.linkListingsBatch({ productId: assoc.id, listings: [{ ...candidate, channelAccountId: null }] }),
+        /channelAccountId/,
+      );
+      const linked = await listingService.linkListingsBatch({ productId: assoc.id, listings: [candidate] });
+      assert.equal(linked.listings[0].channelAccountId, accountId);
+
+      // Stock: el SKU de la tienda se resuelve por la publicación (seller_sku ≠ main_sku).
+      const queued = (await db.query('select product_id from medusa_stock_changes where channel_account_id=$1', [accountId])).rows;
+      assert.equal(queued.some((row) => Number(row.product_id) === Number(assoc.id)), true);
+      const incremental = await syncMedusaStockAccount(db, accountId);
+      assert.equal(incremental.reconciled, undefined);
+      const level = state.inventoryItems.find((item) => item.id === 'iitem_assoc').location_levels[0];
+      assert.equal(level.stocked_quantity, 4);
+
+      // Switch: borrador en la tienda, sin el flag de Falabella y sin job.
+      const off = await updateMarketplacePublication(abc.id, { visible: false }, { db, enabled: false });
+      assert.deepEqual(off, { queued: false, applied: true, status: 'draft', listingIds: [Number(abc.id)] });
+      assert.equal(state.products[0].status, 'draft');
+      assert.ok(!state.products[0].metadata.sold_out_draft);
+      assert.equal(state.products[0].metadata.shipping_type, '');
+      let row = await listingOf('ABC-1');
+      assert.equal(row.status, 'inactive');
+      assert.equal(row.metadata.isPublished, false);
+      assert.equal(row.metadata.isSellable, false);
+      assert.equal(row.metadata.soldOutDraft, false);
+      assert.equal(row.metadata.marketplaceStatus, 'draft');
+      const on = await updateMarketplacePublication(abc.id, { visible: true }, { db, enabled: false });
+      assert.equal(on.status, 'published');
+      assert.equal(state.products[0].status, 'published');
+      row = await listingOf('ABC-1');
+      assert.equal(row.status, 'active');
+      assert.equal(row.metadata.isPublished, true);
+      await assert.rejects(
+        updateMarketplacePublication(abc.id, { visible: 'no' }, { db }),
+        /visible/,
+      );
+
+      // Pedido de la tienda con el SKU asociado: la línea descuenta del producto asociado.
+      state.orders.set('order_assoc', medusaOrder('order_assoc', 130, {
+        total: 40,
+        items: [{ id: 'assoc_li', product_title: 'Taza', variant_title: 'Roja', variant_sku: 'LIMBO-ASSOC', quantity: 1, unit_price: 25, total: 25,
+          requires_shipping: true, variant: { product: { shipping_profile: { id: 'sp_default' } } } }],
+      }));
+      await pollMedusaAccount(db, accountId);
+      const line = (await db.query(
+        `select oi.product_id from order_items oi join orders o on o.id=oi.order_id
+         where o.channel_account_id=$1 and o.external_order_id='order_assoc'`,
+        [accountId],
+      )).rows[0];
+      assert.equal(Number(line.product_id), Number(assoc.id));
+      const reserved = (await db.query('select quantity_reserved from product_inventory where product_id=$1', [assoc.id])).rows[0];
+      assert.equal(Number(reserved.quantity_reserved), 1);
+
+      // Desasociar se respeta; una variante que sale de la tienda queda inactiva.
+      await listingService.unlinkListing(abc.id);
+      state.products.splice(state.products.findIndex((entry) => entry.id === 'prod_assoc'), 1);
+      const again = await syncMedusaListingsAccount(db, accountId, { force: true });
+      assert.equal(again.unlinked, 1);
+      assert.equal(again.deactivated, 1);
+      assert.equal((await listingOf('ABC-1')).status, 'unlinked');
+      const gone = await listingOf('LIMBO-ASSOC');
+      assert.equal(gone.status, 'inactive');
+      assert.equal(gone.metadata.isPublished, false);
+      assert.equal(gone.metadata.marketplaceStatus, 'not_found');
     });
 
     await t.test('desconectar: la cuenta queda inactiva', async () => {

@@ -1,3 +1,5 @@
+import { todayInLima } from './documentDateRange.ts';
+
 /**
  * Columnas visibles de la bandeja multicanal. El seller va debajo del número de pedido;
  * pago y entrega van como tags; la dirección vive en el detalle.
@@ -95,8 +97,91 @@ function trimmedSearch(search: string) {
   return String(search || '').trim();
 }
 
-/** Una búsqueda localiza el pedido en cualquier día. La tira de fechas solo cubre el pulso del día. */
-export function buildManagedOrderListFilters(input: ManagedOrderListFilterInput) {
+/**
+ * Periodo de Pedidos en un solo valor (el `date` de los filtros):
+ *  - `YYYY-MM-DD`: un día de la tira;
+ *  - una clave de MANAGED_ORDER_PERIOD_PRESETS (se resuelve contra hoy, así
+ *    «Este mes» sigue siendo este mes después de medianoche);
+ *  - `YYYY-MM-DD..YYYY-MM-DD`: rango elegido en el calendario;
+ *  - ALL_ORDER_DATES: todas las fechas.
+ */
+export const ALL_ORDER_DATES = 'all';
+
+export const MANAGED_ORDER_PERIOD_PRESETS = [
+  { value: 'last_7', label: 'Últimos 7 días' },
+  { value: 'this_month', label: 'Este mes' },
+  { value: 'last_month', label: 'Mes pasado' },
+  { value: 'last_30', label: 'Últimos 30 días' },
+  { value: 'last_90', label: 'Últimos 90 días' },
+  { value: ALL_ORDER_DATES, label: 'Todas las fechas' },
+] as const;
+
+const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/;
+
+function shiftDays(key: string, days: number) {
+  const date = new Date(`${key}T12:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function lastMonthRange(today: string) {
+  const [year, month] = today.split('-').map(Number);
+  const firstOfThis = new Date(Date.UTC(year, month - 1, 1, 12));
+  const lastOfPrev = new Date(firstOfThis.getTime() - 86_400_000).toISOString().slice(0, 10);
+  return { from: `${lastOfPrev.slice(0, 7)}-01`, to: lastOfPrev };
+}
+
+/** Un día de la tira (no un rango, preset ni «todas»). */
+export function managedOrderPeriodIsDay(period: string) {
+  return DATE_KEY.test(period);
+}
+
+export function managedOrderRangePeriod(from: string, to: string) {
+  return from === to ? from : `${from}..${to}`;
+}
+
+/** Rango del periodo en días de Lima; null = todas las fechas. */
+export function resolveManagedOrderPeriod(period: string, today: string): { from: string; to: string } | null {
+  if (period === ALL_ORDER_DATES) return null;
+  if (DATE_KEY.test(period)) return { from: period, to: period };
+  const custom = /^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$/.exec(period);
+  if (custom) return custom[1] <= custom[2] ? { from: custom[1], to: custom[2] } : { from: custom[2], to: custom[1] };
+  switch (period) {
+    case 'last_7': return { from: shiftDays(today, -6), to: today };
+    case 'this_month': return { from: `${today.slice(0, 7)}-01`, to: today };
+    case 'last_month': return lastMonthRange(today);
+    case 'last_30': return { from: shiftDays(today, -29), to: today };
+    case 'last_90': return { from: shiftDays(today, -89), to: today };
+    default: return { from: today, to: today };
+  }
+}
+
+const SHORT_DAY = new Intl.DateTimeFormat('es-PE', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+
+/** Etiqueta del botón de periodo: nombre del preset o rango corto. */
+export function managedOrderPeriodLabel(period: string, today: string) {
+  const preset = MANAGED_ORDER_PERIOD_PRESETS.find((entry) => entry.value === period);
+  if (preset) return preset.label;
+  const range = resolveManagedOrderPeriod(period, today);
+  if (!range) return 'Todas las fechas';
+  const fmt = (key: string) => SHORT_DAY.format(new Date(`${key}T12:00:00Z`)).replace(/\./g, '');
+  if (range.from === range.to) return range.from === today ? 'Hoy' : fmt(range.from);
+  return `${fmt(range.from)} – ${fmt(range.to)}`;
+}
+
+/** La lista abarca más de un día: un periodo largo o una búsqueda. Cada fila muestra su fecha. */
+export function managedOrderListIgnoresDate(input: Pick<ManagedOrderListFilterInput, 'date' | 'search'>) {
+  return !managedOrderPeriodIsDay(input.date) || managedOrderSearchIgnoresDate(input.search);
+}
+
+/** Pie de la tabla: avisa cuando la lista muestra solo los más recientes. */
+export function managedOrdersFooterLabel(shown: number, total: number) {
+  const noun = total === 1 ? 'pedido' : 'pedidos';
+  return total > shown ? `${shown} más recientes de ${total} ${noun}` : `${total} ${noun}`;
+}
+
+/** Una búsqueda localiza pedidos en cualquier día; si no, manda el periodo (día, rango o todas las fechas). */
+export function buildManagedOrderListFilters(input: ManagedOrderListFilterInput & { today?: string }) {
   const statuses = managedOrderStageStatuses(input.stage);
   return {
     channelCode: input.channelCode === 'all' ? undefined : input.channelCode,
@@ -108,11 +193,14 @@ export function buildManagedOrderListFilters(input: ManagedOrderListFilterInput)
   };
 }
 
-/** El resumen usa la misma fecha y búsqueda que la lista, sin canal ni etapa. */
-export function buildManagedOrderSummaryFilters(input: Pick<ManagedOrderListFilterInput, 'date' | 'search'>) {
+/** El resumen usa el mismo periodo y búsqueda que la lista, sin canal ni etapa. */
+export function buildManagedOrderSummaryFilters(
+  input: Pick<ManagedOrderListFilterInput, 'date' | 'search'> & { today?: string },
+) {
   const search = trimmedSearch(input.search);
+  const range = search ? null : resolveManagedOrderPeriod(input.date, input.today || todayInLima());
   return {
-    ...(search ? {} : { from: input.date, to: input.date }),
+    ...(range ? { from: range.from, to: range.to } : {}),
     search: search || undefined,
   };
 }

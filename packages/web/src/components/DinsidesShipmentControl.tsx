@@ -6,6 +6,7 @@ import { cn } from '../lib/cn';
 import {
   canCancelDinsidesShipment,
   canCreateDinsidesShipment,
+  dinsidesAutoError,
   dinsidesReadySuccessCopy,
   dinsidesShipmentOf,
   dinsidesStateLabel,
@@ -244,9 +245,16 @@ export function DinsidesShipmentControl({ order, disabled = false, size = 'sm' }
   }
 
   if (!account || !canCreateDinsidesShipment(order, companies)) return null;
+  const autoError = dinsidesAutoError(order);
   return (
     <>
-      <Button type="button" size={size} disabled={disabled || quickReady.isPending} onClick={() => quickReady.mutate()}>
+      <Button
+        type="button"
+        size={size}
+        disabled={disabled || quickReady.isPending}
+        onClick={() => quickReady.mutate()}
+        title={autoError ? `No se creó solo: ${autoError}` : undefined}
+      >
         {quickReady.isPending ? <Loader2 className="animate-spin motion-reduce:animate-none" /> : <PackageCheck />}Marcar listo
       </Button>
       {createOpen && (

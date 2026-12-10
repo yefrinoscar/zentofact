@@ -121,7 +121,9 @@ export type ProductAssociationCandidate = {
   productId: number;
   companyId: number;
   companyName: string;
-  channelCode: 'falabella' | 'ripley' | 'mercado_libre';
+  channelCode: 'falabella' | 'ripley' | 'mercado_libre' | 'medusa';
+  /** Cuenta del canal (tienda Medusa); se reenvía al asociar un candidato remoto. */
+  channelAccountId?: number | null;
   sellerSku: string;
   shopSku: string | null;
   externalProductId?: string | null;
@@ -135,6 +137,11 @@ export type ProductAssociationCandidate = {
     | { kind: 'available' }
     | { kind: 'linked_elsewhere'; productId: number; mainSku: string | null; productName: string | null };
 };
+
+/** Falabella encola (202 `queued`); una tienda Medusa aplica en el momento (200 `applied`). */
+export type ListingPublicationResponse =
+  | { queued: true; applied?: false; jobId?: number | string | null; status?: string }
+  | { queued: false; applied: true; status: 'draft' | 'published' | string; listingIds?: number[] };
 
 export type ProductAssociationCandidatesResponse = {
   candidates: ProductAssociationCandidate[];
@@ -760,7 +767,7 @@ const apiHttp = {
   createProductListing: (id: number, data: any) => req(`/products/${id}/listings`, { method: 'POST', body: JSON.stringify(data) }),
   updateProductListing: (id: number, data: any) => req(`/product-listings/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   updateProductListingSellerStock: (id: number, data: { quantity: number }) => req(`/product-listings/${id}/seller-stock`, { method: 'PATCH', body: JSON.stringify(data) }),
-  updateProductListingPublication: (id: number, data: { visible: boolean }) => req(`/product-listings/${id}/publication`, { method: 'PATCH', body: JSON.stringify(data) }),
+  updateProductListingPublication: (id: number, data: { visible: boolean }) => req<ListingPublicationResponse>(`/product-listings/${id}/publication`, { method: 'PATCH', body: JSON.stringify(data) }),
   unlinkProductListing: (id: number) => req(`/product-listings/${id}/unlink`, { method: 'POST', body: '{}' }),
   applyListingStockToOpenOrders: (id: number) => req(`/product-listings/${id}/apply-stock-to-open-orders`, { method: 'POST', body: '{}' }),
   getProductInventory: (id: number) => req(`/products/${id}/inventory`),
@@ -842,6 +849,8 @@ const apiHttp = {
     req<{ account: DinsidesAccount }>(`/companies/${companyId}/dinsides`, { method: 'PUT', body: JSON.stringify(data) }),
   setDinsidesActive: (companyId: number, active: boolean) =>
     req<{ account: DinsidesAccount }>(`/companies/${companyId}/dinsides`, { method: 'PATCH', body: JSON.stringify({ active }) }),
+  setDinsidesAutoCreate: (companyId: number, autoCreate: boolean) =>
+    req<{ account: DinsidesAccount }>(`/companies/${companyId}/dinsides`, { method: 'PATCH', body: JSON.stringify({ autoCreate }) }),
   deleteDinsidesAccount: (companyId: number) => req<{ ok: boolean }>(`/companies/${companyId}/dinsides`, { method: 'DELETE' }),
   listMedusaStores: (companyId: number) => req<MedusaStoresResponse>(`/companies/${companyId}/medusa-stores`),
   testMedusaCredentials: (companyId: number, data: { backendUrl: string; apiKey: string }) =>

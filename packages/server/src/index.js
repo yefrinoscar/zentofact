@@ -1160,7 +1160,7 @@ app.patch('/product-listings/:id/seller-stock', async (c) => {
 });
 app.patch('/product-listings/:id/publication', async (c) => {
   try {
-    return ok(c, await marketplacePublication.updateMarketplacePublication(
+    const result = await marketplacePublication.updateMarketplacePublication(
       c.req.param('id'),
       await c.req.json(),
       {
@@ -1168,7 +1168,9 @@ app.patch('/product-listings/:id/publication', async (c) => {
         enabled: await systemConfig.isMarketplacePublicationMutationEnabled(),
         userId: c.get('user')?.id,
       },
-    ), 202);
+    );
+    // Falabella encola (202); una Tienda Medusa aplica el cambio en el momento (200).
+    return ok(c, result, result?.queued === false ? 200 : 202);
   } catch (e) { return fail(c, e, Number(e?.status || 400)); }
 });
 app.post('/product-listings/:id/unlink', async (c) => {
@@ -1647,7 +1649,7 @@ app.put('/companies/:id/dinsides', requirePermission('companies'), async (c) => 
 app.patch('/companies/:id/dinsides', requirePermission('companies'), async (c) => {
   try {
     const body = await c.req.json().catch(() => ({}));
-    return ok(c, { account: await dinsides.setDinsidesActive(core.pool, c.req.param('id'), body.active === true, actorOf(c)) });
+    return ok(c, { account: await dinsides.setDinsidesOptions(core.pool, c.req.param('id'), { active: body.active, autoCreate: body.autoCreate }, actorOf(c)) });
   } catch (e) { return fail(c, e, dinsidesStatus(e), { operation: 'dinsides.active' }); }
 });
 app.delete('/companies/:id/dinsides', requirePermission('companies'), async (c) => {

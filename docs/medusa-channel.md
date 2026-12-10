@@ -49,7 +49,7 @@ La lectura de pedidos de todas las tiendas Medusa se enciende o apaga en **Confi
 
 - Cada tienda es una cuenta del canal `external` (`order_channel_accounts`) con `settings.source = 'medusa'` y `settings.integration = true`, más `backendUrl`, `storeName`, `stockSync` (`paused` | `on`), `stockLocationId`, `capabilities`, `issuanceMode`, `creditNoteOnCancel` y `keyHint`. `external_account_id` = `medusa:<host><ruta>`.
 - La conexión vive en `integration_endpoints`: `url` = URL del backend, `secret_encrypted` = clave cifrada, `transport = 'medusa'`. Así el outbox existente (`integration_events` → `integration_deliveries`) alimenta la tienda.
-- Estado de lectura y stock por tienda: `medusa_sync_state`. SKUs con stock por enviar: `medusa_stock_changes`.
+- Estado de lectura, stock y publicaciones por tienda: `medusa_sync_state`. SKUs con stock por enviar: `medusa_stock_changes`.
 - En Bandeja, Pedidos y Cancelados el canal se muestra como «Tienda Medusa · {tienda}».
 
 ## Pedidos (Medusa → Zentofact), `medusa/poller.js`
@@ -103,7 +103,19 @@ Solo con **Enviar stock** activo, en el almacén elegido:
 - Incremental cada 30 s: los cambios de inventario anotan el producto en `medusa_stock_changes` (las tiendas Medusa no reciben `inventory.updated`). Se envían por lote con `POST /admin/inventory-items/location-levels/batch` (`update` si el nivel existe, `create` si no).
 - Conciliación completa cada 15 min y al activar el stock. Los listados paginan con `order=id`.
 - Carrera: si la tienda crea un fulfillment entre la lectura y la escritura de un SKU, el valor enviado puede quedar corrido. Para acotarlo, cada fulfillment que crea Zentofact vuelve a anotar los SKUs del pedido (se recalculan en la próxima vuelta de 30 s) y la conciliación de 15 min corrige el resto. Un fulfillment hecho a mano en la tienda solo lo corrige la conciliación.
-- Se cruza por SKU: `inventory_item.sku` de Medusa = `products.main_sku` de Zentofact. Ítems sin SKU, sin producto en Zentofact o con `manage_inventory=false` se ignoran.
+- Se cruza por SKU: `inventory_item.sku` de Medusa = `seller_sku` de una publicación `medusa` de esa tienda (asociación, ver abajo) o, si no hay, `products.main_sku` de Zentofact. Ítems sin SKU, sin producto en Zentofact o con `manage_inventory=false` se ignoran. Al asociar una variante, su producto se anota para la próxima vuelta de 30 s.
+
+## Publicaciones (pestaña «Publicaciones» del producto), `medusa/listings.js`
+
+Cada variante con SKU de la tienda es una publicación más del producto, como las de Falabella:
+
+- Fila de `product_listings` con `channel_code = 'medusa'`: `company_id` = empresa de la tienda, `channel_account_id` = la tienda, `seller_sku` = SKU de la variante, `shop_sku` = id de la variante, `external_product_id` = id del producto de Medusa. Título: el del producto, más ` · {variante}` si tiene varias.
+- `status` = `active` si el producto está `published` en la tienda; si no, `inactive`. `marketplace_quantity` = disponible en el almacén elegido (stocked − reservado), o vacío si no se sabe.
+- `metadata`: `source: 'medusa'`, `storeName`, `isPublished`, `isSellable` (publicado y con stock, o publicado si no se sabe el stock), `status` y `marketplaceStatus` (estado de Medusa), `soldOutDraft` (`sold_out_draft` de la tienda), `price` (soles, si hay), `url` (`{tienda}/producto/{handle}`) y `handle`. La URL pública es `settings.storefrontUrl` o, si no está, la del backend sin el primer label `app.`/`api.`/`admin.` (`https://app.limbo.pe` → `https://limbo.pe`).
+- Lectura cada 10 min por tienda (`medusa_sync_state.last_listings_sync_at`, worker `medusa-publicaciones`) y con «Actualizar publicaciones» (`POST /catalog/refresh-listing-snapshots`). La variante se asocia al producto por su publicación existente (la asociación manual manda) o, si no hay, por `products.main_sku`. Una publicación desasociada no se vuelve a asociar sola. Una variante que ya no está en la tienda queda `inactive` (`marketplaceStatus: 'not_found'`). Si el mismo SKU de la empresa ya es de otra tienda, se omite.
+- **Asociar**: `GET /product-listings/association-candidates` incluye el canal `medusa` (también por defecto). Cada candidata trae `channelAccountId`; `POST /product-listings/link` y `/link-batch` lo exigen para `medusa` y validan que sea una tienda Medusa de la misma empresa. Una tienda que no responde no bloquea los demás canales.
+- **Pedidos**: una línea de la tienda se cruza primero con la publicación `medusa` de esa tienda (`seller_sku`) y después con `products.main_sku`. Así un SKU de la tienda distinto del de Zentofact descuenta stock del producto asociado.
+- **Switch de publicación** (`PATCH /product-listings/:id/publication` con `{ visible }`): para `medusa` no usa el flag de escritura de Falabella ni encola un job. Pasa el producto a `draft` o `published` en la tienda y borra `sold_out_draft` (así la tienda no vuelve a publicar sola un borrador manual), deja igual todas las publicaciones de ese producto y responde 200 con `{ queued: false, applied: true, status: 'draft' | 'published', listingIds }`. El stock de una publicación `medusa` no se edita a mano: lo envía el espejo de stock.
 
 ## Rutas del API de Zentofact
 

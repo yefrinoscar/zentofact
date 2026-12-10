@@ -2142,6 +2142,11 @@ const MEDUSA_CHANNEL_DDL = `
     stock_error TEXT,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   );
+  -- Última copia del Tipo de envío a la metadata de los productos de la tienda
+  -- (medusa/shipping-type.js). La tienda cobra Lima según ese tipo.
+  ALTER TABLE medusa_sync_state ADD COLUMN IF NOT EXISTS last_shipping_type_sync_at TIMESTAMPTZ;
+  -- Última lectura de las publicaciones de la tienda (medusa/listings.js).
+  ALTER TABLE medusa_sync_state ADD COLUMN IF NOT EXISTS last_listings_sync_at TIMESTAMPTZ;
 
   CREATE TABLE IF NOT EXISTS medusa_stock_changes (
     channel_account_id BIGINT NOT NULL REFERENCES order_channel_accounts(id) ON DELETE CASCADE,
@@ -2178,6 +2183,11 @@ const DINSIDES_COURIER_DDL = `
   CREATE INDEX IF NOT EXISTS orders_dinsides_codigo_idx
     ON orders ((metadata->'dinsides'->>'codigo'))
     WHERE metadata ? 'dinsides';
+  -- Envío automático: al entrar un pedido pagado que la convención manda a
+  -- Dinsides se crea su envío sin «Marcar listo». Solo para pedidos que llegan
+  -- desde auto_create_since (no toca los pendientes que ya había).
+  ALTER TABLE dinsides_accounts ADD COLUMN IF NOT EXISTS auto_create BOOLEAN NOT NULL DEFAULT TRUE;
+  ALTER TABLE dinsides_accounts ADD COLUMN IF NOT EXISTS auto_create_since TIMESTAMPTZ NOT NULL DEFAULT NOW();
 `;
 
 // API de integración de tiendas (v1). Llaves por cuenta de canal, endpoints de
