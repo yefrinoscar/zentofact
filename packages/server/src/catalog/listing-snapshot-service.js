@@ -457,16 +457,30 @@ export async function refreshRipleyListingSnapshots(input = {}, db, dependencies
   return summary;
 }
 
+async function refreshMedusaListingSnapshots(input, db, dependencies = {}) {
+  const refresh = dependencies.refresh
+    || (await import('../medusa/listings.js')).refreshMedusaListingSnapshots;
+  try {
+    return await refresh(input, db, dependencies);
+  } catch (error) {
+    return { requested: 0, refreshed: 0, missing: [], errors: [{ channel: 'medusa', message: error?.message || String(error) }] };
+  }
+}
+
 export async function refreshMarketplaceListingSnapshots(input = {}, db, dependencies = {}) {
-  const [falabella, ripley] = await Promise.all([
+  const [falabella, ripley, medusa] = await Promise.all([
     refreshFalabellaListingSnapshots(input, db, dependencies.falabella || dependencies),
     refreshRipleyListingSnapshots(input, db, dependencies.ripley || dependencies),
+    // Tiendas Medusa: se relee la tienda completa (crea y actualiza publicaciones).
+    dependencies.medusa === false
+      ? { requested: 0, refreshed: 0, missing: [], errors: [] }
+      : refreshMedusaListingSnapshots(input, db, dependencies.medusa || {}),
   ]);
   return {
-    requested: falabella.requested + ripley.requested,
-    refreshed: falabella.refreshed + ripley.refreshed,
-    missing: [...falabella.missing, ...ripley.missing],
-    errors: [...falabella.errors, ...ripley.errors],
-    channels: { falabella, ripley },
+    requested: falabella.requested + ripley.requested + medusa.requested,
+    refreshed: falabella.refreshed + ripley.refreshed + medusa.refreshed,
+    missing: [...falabella.missing, ...ripley.missing, ...medusa.missing],
+    errors: [...falabella.errors, ...ripley.errors, ...medusa.errors],
+    channels: { falabella, ripley, medusa },
   };
 }

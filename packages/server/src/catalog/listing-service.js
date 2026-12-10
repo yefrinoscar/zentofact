@@ -42,6 +42,32 @@ async function validateRelations(db, productId, companyId, accountId) {
   if (!row?.account_exists) throw httpError('La cuenta de canal no pertenece a la empresa o está inactiva.', 400);
 }
 
+/**
+ * Una publicación `medusa` siempre lleva su tienda: una cuenta Medusa de la
+ * misma empresa (validateRelations ya revisa empresa y que esté activa).
+ */
+async function validateMedusaAccount(db, code, companyId, accountId) {
+  if (code !== 'medusa') return;
+  if (!accountId) throw httpError('Falta la tienda Medusa (channelAccountId).', 400);
+  const account = (await db.query(
+    `select id from order_channel_accounts where id=$1 and company_id=$2 and settings->>'source'='medusa'`,
+    [accountId, companyId],
+  )).rows[0];
+  if (!account) throw httpError('La tienda Medusa no pertenece a la empresa.', 400);
+}
+
+/** Al asociar una publicación `medusa`, el stock del producto se envía en la próxima vuelta. */
+async function queueMedusaStock(db, listing) {
+  if (listing?.channelCode !== 'medusa' || !listing.channelAccountId) return;
+  await db.query(
+    `insert into medusa_stock_changes (channel_account_id, product_id)
+     select a.id, $2 from order_channel_accounts a
+     where a.id=$1 and a.active and a.settings->>'stockSync'='on'
+     on conflict (channel_account_id, product_id) do update set changed_at=now()`,
+    [listing.channelAccountId, listing.productId],
+  ).catch((error) => console.error('[medusa:stock] no se pudo anotar el producto', error?.message || error));
+}
+
 export async function listProductListings(productId, db) {
   const target = db || (await loadCore()).pool;
   const result = await target.query(
@@ -62,6 +88,7 @@ export async function createListing(productIdInput, input, db) {
   const code = channelCode(input.channelCode);
   const sellerSku = text(input.sellerSku, 'sellerSku', 300);
   await validateRelations(target, productId, companyId, accountId);
+  await validateMedusaAccount(target, code, companyId, accountId);
   try {
     const result = await target.query(
       `insert into product_listings (
@@ -85,6 +112,7 @@ export async function createListing(productIdInput, input, db) {
       ],
     );
     const listing = mapListing(result.rows[0]);
+    await queueMedusaStock(target, listing);
     return listing;
   } catch (error) {
     if (error?.code === '23505') {
@@ -256,7 +284,9 @@ export async function linkListing(input, db) {
         [productId, listingId],
       );
       if (!result.rows[0]) throw httpError('Publicación no encontrada.', 404);
-      return mapListing(result.rows[0]);
+      const listing = mapListing(result.rows[0]);
+      await queueMedusaStock(client, listing);
+      return listing;
     });
   }
   return createListing(input.productId, input, db);

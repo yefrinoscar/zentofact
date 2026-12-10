@@ -194,14 +194,32 @@ export async function getStoreOrderResource(account, externalId, db) {
   return toOrderResource(pool, row);
 }
 
-async function productIdsForSkus(db, skus) {
+/**
+ * Producto de Zentofact por SKU de línea. En una Tienda Medusa manda la
+ * publicación `medusa` de esa tienda (seller_sku, asociación manual); después,
+ * si la tienda tiene skuFallback, products.main_sku.
+ */
+async function productIdsForSkus(db, skus, { account = null, mainSku = true } = {}) {
   const unique = [...new Set(skus.filter(Boolean))];
-  if (!unique.length) return new Map();
+  const result = new Map();
+  if (!unique.length) return result;
+  if (account?.settings?.source === 'medusa' && account.id) {
+    const listings = (await db.query(
+      `select seller_sku, product_id from product_listings
+       where channel_code='medusa' and channel_account_id=$1 and seller_sku = any($2::text[]) and status <> 'unlinked'
+       order by id`,
+      [account.id, unique],
+    )).rows;
+    for (const row of listings) if (!result.has(row.seller_sku)) result.set(row.seller_sku, Number(row.product_id));
+  }
+  const missing = unique.filter((sku) => !result.has(sku));
+  if (!mainSku || !missing.length) return result;
   const rows = (await db.query(
     'select id, main_sku from products where main_sku = any($1::text[])',
-    [unique],
+    [missing],
   )).rows;
-  return new Map(rows.map((row) => [row.main_sku, Number(row.id)]));
+  for (const row of rows) result.set(row.main_sku, Number(row.id));
+  return result;
 }
 
 async function hasActiveDocument(db, row) {
@@ -243,9 +261,10 @@ export async function upsertStoreOrder(account, externalIdInput, body, db) {
         'El pedido ya tiene comprobante: no se pueden cambiar productos, montos ni datos fiscales.',
       );
     }
-    const productIdsBySku = settings.skuFallback
-      ? await productIdsForSkus(client, value.items.map((item) => item.sku))
-      : new Map();
+    const productIdsBySku = await productIdsForSkus(client, value.items.map((item) => item.sku), {
+      account,
+      mainSku: settings.skuFallback,
+    });
     const input = mapStoreOrderToIngest(value, {
       account: { ...account, settings: { ...account.settings, allowNegative: settings.allowNegative } },
       existing,

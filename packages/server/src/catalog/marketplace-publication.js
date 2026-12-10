@@ -34,7 +34,7 @@ function wholeQuantity(value) {
   return quantity;
 }
 
-async function listingForMutation(idInput, db) {
+async function loadListing(idInput, db) {
   const target = db || (await loadCore()).pool;
   const id = positiveInt(idInput, 'listingId');
   const listing = (await target.query(
@@ -42,10 +42,19 @@ async function listingForMutation(idInput, db) {
     [id],
   )).rows[0];
   if (!listing) throw httpError('Publicación no encontrada.', 404);
+  return { id, listing, target };
+}
+
+function assertFalabellaListing(listing) {
   if (String(listing.channel_code).toLowerCase() !== 'falabella') {
     throw httpError('Esta acción solo está disponible para publicaciones Falabella.', 400);
   }
-  return { id, listing, target };
+}
+
+async function listingForMutation(idInput, db) {
+  const loaded = await loadListing(idInput, db);
+  assertFalabellaListing(loaded.listing);
+  return loaded;
 }
 
 export async function updateMarketplaceSellerStock(idInput, input, dependencies = {}) {
@@ -57,10 +66,23 @@ export async function updateMarketplaceSellerStock(idInput, input, dependencies 
   return { queued: true, jobId: job.id, status: job.status };
 }
 
+/**
+ * Switch de publicación.
+ *  - Falabella: requiere el flag de escritura y encola un job (202).
+ *  - Tienda Medusa: se aplica en el momento en la tienda (borrador/publicado),
+ *    sin flag ni job; responde { queued: false, applied: true, ... }.
+ */
 export async function updateMarketplacePublication(idInput, input, dependencies = {}) {
+  const { id, listing, target } = await loadListing(idInput, dependencies.db);
+  if (String(listing.channel_code).toLowerCase() === 'medusa') {
+    if (typeof input.visible !== 'boolean') throw httpError('visible debe ser true o false.');
+    const setPublication = dependencies.setMedusaPublication
+      || (await import('../medusa/listings.js')).setMedusaProductPublication;
+    return setPublication(target, listing, input.visible, { env: dependencies.env, fetchImpl: dependencies.fetchImpl });
+  }
   assertMarketplacePublicationMutationEnabled(dependencies.enabled);
   if (typeof input.visible !== 'boolean') throw httpError('visible debe ser true o false.');
-  const { id, target } = await listingForMutation(idInput, dependencies.db);
+  assertFalabellaListing(listing);
   const enqueue = dependencies.enqueue || enqueueMarketplaceMutation;
   const job = await enqueue({ listingId: id, userId: dependencies.userId, kind: 'publication', target: { visible: input.visible } }, target);
   return { queued: true, jobId: job.id, status: job.status };

@@ -145,6 +145,45 @@ async function mercadoLibreCatalog(company, dependencies) {
   })).filter((candidate) => candidate.sellerSku);
 }
 
+/** Tiendas Medusa activas (con su empresa) para Asociar. */
+async function listMedusaStores(db) {
+  const rows = (await db.query(
+    `select a.id, a.company_id, a.settings from order_channel_accounts a
+     join integration_endpoints e on e.channel_account_id=a.id and e.transport='medusa' and e.active
+     where a.active and a.settings->>'integration'='true' and a.settings->>'source'='medusa'
+     order by a.id`,
+  )).rows;
+  return rows.filter((row) => row?.settings?.source === 'medusa');
+}
+
+async function loadMedusaStoreVariants(db, accountId) {
+  const [{ loadMedusaConnection }, { listMedusaStoreVariants }] = await Promise.all([
+    import('../medusa/accounts.js'),
+    import('../medusa/listings.js'),
+  ]);
+  const connection = await loadMedusaConnection(db, accountId);
+  if (!connection) return [];
+  return listMedusaStoreVariants(connection);
+}
+
+async function medusaCatalog(store, company, dependencies) {
+  const variants = await dependencies.listMedusaStoreVariants(Number(store.id));
+  return variants.map((variant) => ({
+    channelCode: 'medusa',
+    channelAccountId: Number(store.id),
+    companyId: Number(company.id),
+    companyName: companyName(company),
+    sellerSku: variant.sellerSku,
+    shopSku: variant.shopSku,
+    externalProductId: variant.externalProductId,
+    title: variant.title || variant.sellerSku,
+    active: variant.status === 'active',
+    marketplaceQuantity: variant.marketplaceQuantity,
+    imageUrl: variant.imageUrl || null,
+    metadata: variant.metadata,
+  })).filter((candidate) => candidate.sellerSku);
+}
+
 async function listMercadoLibreItems(company, dependencies = {}) {
   const client = await mercadoLibreClientForCompany(company, dependencies);
   const items = [];
@@ -183,17 +222,22 @@ async function dependenciesFor(input) {
     )),
     listMercadoLibreItems: input.listMercadoLibreItems
       || ((company) => listMercadoLibreItems(company, input.mercadoLibreDependencies)),
+    listMedusaStores: input.listMedusaStores || (() => listMedusaStores(input.db || core.pool)),
+    listMedusaStoreVariants: input.listMedusaStoreVariants
+      || ((accountId) => loadMedusaStoreVariants(input.db || core.pool, accountId)),
     cache: input.cache || liveCatalogCache,
     now: typeof input.now === 'function' ? input.now : Date.now,
   };
 }
 
+const ASSOCIATION_CHANNELS = ['falabella', 'ripley', 'mercado_libre', 'medusa'];
+
 function selectedChannels(filters) {
   const requested = filters.channelCode
     ? [filters.channelCode]
-    : String(filters.channelCodes || 'falabella,ripley,mercado_libre').split(',');
+    : String(filters.channelCodes || ASSOCIATION_CHANNELS.join(',')).split(',');
   const channels = [...new Set(requested.map((value) => String(value).trim().toLowerCase()).filter(Boolean))];
-  if (!channels.length || channels.some((channel) => !['falabella', 'ripley', 'mercado_libre'].includes(channel))) {
+  if (!channels.length || channels.some((channel) => !ASSOCIATION_CHANNELS.includes(channel))) {
     throw httpError('Canal inválido.');
   }
   return new Set(channels);
@@ -249,6 +293,24 @@ export async function listLiveAssociationCandidates(filters = {}, inputDependenc
     }
   }
 
+  if (channels.has('medusa')) {
+    const companiesById = new Map(companies.map((company) => [Number(company.id), company]));
+    for (const store of await dependencies.listMedusaStores()) {
+      const company = companiesById.get(Number(store.company_id));
+      if (!company) continue;
+      // Una tienda caída no bloquea Asociar en los demás canales.
+      tasks.push(cachedCatalog(
+        dependencies.cache,
+        `medusa:${store.id}`,
+        () => medusaCatalog(store, company, dependencies),
+        now,
+      ).catch((error) => {
+        console.error('[medusa:asociar]', store.id, error?.message || error);
+        return [];
+      }));
+    }
+  }
+
   const remoteCandidates = (await Promise.all(tasks)).flat();
   const listingResult = await dependencies.db.query(
     `select l.id,l.product_id,l.channel_code,l.company_id,l.seller_sku,l.status,
@@ -278,6 +340,7 @@ export async function listLiveAssociationCandidates(filters = {}, inputDependenc
       companyId: remote.companyId,
       companyName: remote.companyName,
       channelCode: remote.channelCode,
+      channelAccountId: remote.channelAccountId ?? null,
       sellerSku: remote.sellerSku,
       shopSku: remote.shopSku,
       externalProductId: remote.externalProductId || null,
