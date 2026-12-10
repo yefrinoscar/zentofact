@@ -17,6 +17,7 @@ import {
 } from './accounts.js';
 import { MedusaApiError } from './client.js';
 import { withAdvisoryLock } from './lock.js';
+import { shippingTypesDue, syncMedusaShippingTypes } from './shipping-type.js';
 
 export const STOCK_PUSH_EVERY_MS = 30_000;
 export const RECONCILE_EVERY_MS = 15 * 60_000;
@@ -238,11 +239,35 @@ export async function pushChangedStock(db, connection) {
   }
 }
 
+/**
+ * Copia el Tipo de envío a la tienda si algún producto cambió desde la última
+ * vez. Un fallo no detiene el stock: se registra y se reintenta en la próxima vuelta.
+ */
+async function syncShippingTypesIfDue(db, connection, { now, force = false } = {}) {
+  const accountId = connection.account.id;
+  try {
+    if (!force && !(await shippingTypesDue(db, accountId, { now, maxAgeMs: RECONCILE_EVERY_MS }))) return null;
+    // Hora de la base antes de leer: lo que cambie durante la vuelta entra en la siguiente.
+    const startedAt = (await db.query('select now() as now')).rows[0].now;
+    const result = await syncMedusaShippingTypes(db, connection);
+    await saveStockState(db, accountId, { last_shipping_type_sync_at: startedAt });
+    return result;
+  } catch (error) {
+    if (error instanceof MedusaApiError && (error.status === 401 || error.status === 403)) {
+      await disableMedusaEndpoint(db, connection.endpoint.id, error.message);
+    }
+    console.error('[medusa:shipping-type]', accountId, error?.message || error);
+    return { error: String(error?.message || error) };
+  }
+}
+
 /** Una vuelta de stock de una tienda: conciliación si toca, si no incremental. */
 export async function syncMedusaStockAccount(db, accountId, { now = new Date(), env, fetchImpl, forceReconcile = false } = {}) {
   const outcome = await withAdvisoryLock(db, `medusa-stock:${accountId}`, async () => {
     const connection = await loadMedusaConnection(db, accountId, { env, fetchImpl });
     if (!connection) return { skipped: 'tienda no conectada' };
+    // El Tipo de envío se copia aunque el stock esté en pausa: de él depende el precio de envío.
+    const shippingTypes = await syncShippingTypesIfDue(db, connection, { now, force: forceReconcile });
     if (connection.settings.stockSync !== 'on' || !connection.settings.stockLocationId) return { skipped: 'stock en pausa' };
     const state = (await db.query('select last_reconcile_at from medusa_sync_state where channel_account_id=$1', [accountId])).rows[0];
     const due = forceReconcile || !state?.last_reconcile_at

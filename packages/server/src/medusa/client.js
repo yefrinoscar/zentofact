@@ -180,6 +180,12 @@ export function createMedusaClient({
     listInventoryItems(query) {
       return request('GET', '/admin/inventory-items', { query });
     },
+    listProducts(query) {
+      return request('GET', '/admin/products', { query });
+    },
+    updateProduct(id, body) {
+      return request('POST', `/admin/products/${enc(id)}`, { body });
+    },
     listReservations(query) {
       return request('GET', '/admin/reservations', { query });
     },

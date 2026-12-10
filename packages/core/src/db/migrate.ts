@@ -2142,6 +2142,9 @@ const MEDUSA_CHANNEL_DDL = `
     stock_error TEXT,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   );
+  -- Última copia del Tipo de envío a la metadata de los productos de la tienda
+  -- (medusa/shipping-type.js). La tienda cobra Lima según ese tipo.
+  ALTER TABLE medusa_sync_state ADD COLUMN IF NOT EXISTS last_shipping_type_sync_at TIMESTAMPTZ;
 
   CREATE TABLE IF NOT EXISTS medusa_stock_changes (
     channel_account_id BIGINT NOT NULL REFERENCES order_channel_accounts(id) ON DELETE CASCADE,
