@@ -110,6 +110,7 @@ function createFakeMedusa() {
       so_pickup: { id: 'so_pickup', name: 'Recojo', shipping_profile_id: 'sp_default', service_zone: { fulfillment_set: { type: 'pickup' } } },
     },
     inventoryItems: [],
+    products: [],
     reservations: [],
     documents: new Map(),
     failures: [],
@@ -239,6 +240,19 @@ function createFakeMedusa() {
       const items = state.inventoryItems.filter((item) => !skus.length || skus.includes(item.sku));
       if (offset > 0 && !url.searchParams.get('order')) return send(res, 400, { message: 'fake: paginar sin order no es estable' });
       return ok({ inventory_items: pick(items.slice(offset, offset + limit)) });
+    }
+    if (req.method === 'GET' && path === '/admin/products') {
+      const offset = Number(url.searchParams.get('offset') || 0);
+      const limit = Number(url.searchParams.get('limit') || 20);
+      if (offset > 0 && !url.searchParams.get('order')) return send(res, 400, { message: 'fake: paginar sin order no es estable' });
+      return ok({ products: pick(state.products.slice(offset, offset + limit)) });
+    }
+    if (req.method === 'POST' && (match = path.match(/^\/admin\/products\/([^/]+)$/))) {
+      const product = state.products.find((candidate) => candidate.id === match[1]);
+      if (!product) return send(res, 404, { message: 'product not found' });
+      // Como Medusa: `metadata` reemplaza la metadata completa.
+      if (body.metadata !== undefined) product.metadata = body.metadata;
+      return ok({ product: structuredClone(product) });
     }
     if (req.method === 'GET' && path === '/admin/reservations') {
       const ids = url.searchParams.getAll('inventory_item_id[]');
@@ -570,8 +584,28 @@ test('PostgreSQL real: Tienda Medusa de punta a punta (conexión, pedidos, despa
         { id: 'res_1', inventory_item_id: 'iitem_abc', location_id: 'sloc_1', line_item_id: 'li_not_ingested', quantity: 2 },
         { id: 'res_2', inventory_item_id: 'iitem_abc', location_id: 'sloc_1', line_item_id: known, quantity: 1 },
       );
+      // Tipo de envío → metadata del producto en la tienda, aunque el stock esté en pausa.
+      state.products.push(
+        { id: 'prod_abc', metadata: { sold_out_draft: true }, variants: [{ sku: 'ABC-1' }] },
+        { id: 'prod_other', metadata: { shipping_type: 'courier' }, variants: [{ sku: 'NO-EN-ZF' }] },
+      );
+      await db.query(`update products set shipping_type='courier', updated_at=now() where id=$1`, [product.id]);
       const paused = await syncMedusaStockAccount(db, accountId);
       assert.equal(paused.skipped, 'stock en pausa');
+      assert.deepEqual(state.products[0].metadata, { sold_out_draft: true, shipping_type: 'courier' });
+      // Un producto que no está en Zentofact no se toca.
+      assert.deepEqual(state.products[1].metadata, { shipping_type: 'courier' });
+      const productWrites = () => callsTo(/^\/admin\/products\//).length;
+      assert.equal(productWrites(), 1);
+      // Sin cambios en Zentofact no vuelve a recorrer ni escribir.
+      const listsBefore = callsTo(/^\/admin\/products$/, 'GET').length;
+      await syncMedusaStockAccount(db, accountId);
+      assert.equal(callsTo(/^\/admin\/products$/, 'GET').length, listsBefore);
+      // Quitar el tipo en Zentofact lo vacía en la tienda (cobra la tarifa normal).
+      await db.query(`update products set shipping_type=null, updated_at=now() where id=$1`, [product.id]);
+      await syncMedusaStockAccount(db, accountId);
+      assert.deepEqual(state.products[0].metadata, { sold_out_draft: true, shipping_type: '' });
+      assert.equal(productWrites(), 2);
       const inventory = (await db.query(
         `select quantity_on_hand - quantity_reserved - coalesce(quantity_pending_return, 0) as available
          from product_inventory where product_id=$1`,

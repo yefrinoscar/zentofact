@@ -109,7 +109,7 @@ Entrega con movilidad de la bodega. Se muestra como el repartidor Express y se g
 _Avoid_: Movilidad propia as stored id, Nosotros as label
 
 **Tipo de envío**:
-Lo que necesita un Producto para salir en Lima: Courier (el courier de Lima de cada tienda, como Dinsides en LIMBO) o Express (Envío propio). Si está vacío, el courier se elige al despachar. Es del Producto y no menciona tiendas.
+Lo que necesita un Producto para salir en Lima: Courier (el courier de Lima de cada tienda, como Dinsides en LIMBO) o Express (Envío propio). Si está vacío, el courier se elige al despachar. Es del Producto y no menciona tiendas. Zentofact lo copia a la tienda Medusa (`metadata.shipping_type` del producto): LIMBO cobra el envío a Lima y Callao S/ 10 si todo el carrito es Courier y S/ 20 si no; provincia, S/ 20.
 _Avoid_: courier del producto, Dinsides como tipo
 
 **Courier de la tienda**:
