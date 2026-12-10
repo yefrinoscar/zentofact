@@ -314,7 +314,7 @@ export function Question({ title, hint, children }: { title: string; hint?: Reac
   );
 }
 
-/** Opción grande para elegir con un clic: ícono o logo, título, detalle y, a la derecha, un monto. */
+/** Opción para elegir con un clic, con el monto debajo del detalle cuando corresponde. */
 export function OptionCard({
   selected,
   onSelect,
@@ -342,23 +342,23 @@ export function OptionCard({
       disabled={disabled}
       onClick={onSelect}
       className={cn(
-        'flex w-full cursor-pointer items-center gap-3 rounded-md border bg-background p-3 text-left transition-colors hover:bg-muted/40 disabled:cursor-not-allowed disabled:opacity-50',
+        'grid w-full min-w-0 cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-2.5 rounded-md border bg-background p-3 text-left transition-colors hover:bg-muted/40 disabled:cursor-not-allowed disabled:opacity-50',
         selected ? 'border-primary bg-primary/5 ring-1 ring-primary hover:bg-primary/5' : 'border-border',
       )}
     >
       <span className="grid size-9 shrink-0 place-items-center overflow-hidden rounded-md bg-muted text-muted-foreground">{icon}</span>
-      <span className="min-w-0 flex-1">
+      <span className="min-w-0">
         <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm font-medium">
           {title}
           {badge}
         </span>
         {description ? <span className="block text-xs text-muted-foreground">{description}</span> : null}
+        {aside ? <span className="mt-1 block text-sm font-semibold tabular-nums">{aside}</span> : null}
       </span>
-      {aside ? <span className="shrink-0 text-sm font-semibold tabular-nums">{aside}</span> : null}
       <span
         aria-hidden="true"
         className={cn(
-          'grid size-4 shrink-0 place-items-center rounded-full border',
+          'mt-0.5 grid size-4 place-items-center rounded-full border',
           selected ? 'border-primary bg-primary' : 'border-muted-foreground/40',
         )}
       >

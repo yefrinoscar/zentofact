@@ -4,6 +4,7 @@ import {
   ArrowLeftRight,
   Banknote,
   Check,
+  ChevronDown,
   Clock,
   Copy,
   ExternalLink,
@@ -389,44 +390,114 @@ export function CourierTag({ carrier, className }: { carrier: string | null; cla
   );
 }
 
-/** Vendedora y fecha de registro en una sola línea; solo para quien registra por otra persona. */
+function SalespersonPicker({ view }: { view: SaleFormView }) {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const normalize = (value: string) => value.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('es').trim();
+  const query = normalize(search);
+  const selected = view.salespeople.find((salesperson) => salesperson.id === view.salespersonId);
+  const matches = view.salespeople.filter((salesperson) => normalize(salesperson.name).includes(query));
+
+  const selectSalesperson = (id: string) => {
+    view.setSalespersonId(id);
+    setOpen(false);
+    setSearch('');
+  };
+
+  return (
+    <Popover open={open} onOpenChange={(nextOpen) => {
+      setOpen(nextOpen);
+      if (!nextOpen) setSearch('');
+    }}>
+      <PopoverTrigger asChild>
+        <Button
+          id="salesperson-id"
+          type="button"
+          variant="outline"
+          disabled={view.salespeopleLoading}
+          aria-labelledby="salesperson-label salesperson-value"
+          aria-describedby={view.salespeopleError ? 'salesperson-error' : undefined}
+          aria-invalid={view.salespeopleError ? true : undefined}
+          className="h-10 min-w-0 flex-1 justify-start rounded-md font-normal sm:w-64 sm:flex-none"
+        >
+          <User className="size-4 text-muted-foreground" aria-hidden="true" />
+          <span id="salesperson-value" className="min-w-0 flex-1 truncate text-left">
+            {selected?.name || (view.salespeopleLoading ? 'Cargando…' : 'Elige vendedor')}
+          </span>
+          <ChevronDown className="size-4 text-muted-foreground" aria-hidden="true" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        aria-labelledby="salesperson-label"
+        className="max-h-(--radix-popover-content-available-height) w-80 max-w-[calc(100vw-2rem)] gap-2 rounded-md p-2"
+      >
+        <div className="relative shrink-0">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+          <Input
+            aria-label="Buscar vendedor por nombre"
+            placeholder="Buscar por nombre"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              if (matches.length === 1) selectSalesperson(matches[0].id);
+            }}
+            autoComplete="off"
+            className="h-10 pl-8"
+          />
+        </div>
+        {matches.length ? (
+          <ul className="min-h-0 max-h-64 space-y-0.5 overflow-y-auto">
+            {matches.map((salesperson) => (
+              <li key={salesperson.id} className="p-0.5">
+                <button
+                  type="button"
+                  aria-pressed={salesperson.id === view.salespersonId}
+                  className="flex min-h-10 w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring aria-pressed:bg-primary/5"
+                  onClick={() => selectSalesperson(salesperson.id)}
+                >
+                  <span className="min-w-0 flex-1 wrap-break-word">{salesperson.name}</span>
+                  {salesperson.id === view.salespersonId ? <Check className="size-4 shrink-0 text-primary" aria-hidden="true" /> : null}
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p role="status" className="px-2 py-2 text-sm text-muted-foreground">
+            {view.salespeople.length ? 'No se encontraron vendedores.' : 'No hay vendedores disponibles.'}
+          </p>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 function SellerBar({ view }: { view: SaleFormView }) {
   if (!view.isAdmin && !view.showSalespersonSelector) return null;
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
       {view.showSalespersonSelector ? (
-        <>
-          <Select value={view.salespersonId} onValueChange={view.setSalespersonId} disabled={view.salespeopleLoading}>
-            <SelectTrigger
-              id="salesperson-id"
-              aria-label="Vendedora"
-              className="h-9 w-full min-w-0 border-border bg-background shadow-sm sm:w-64"
-              aria-invalid={Boolean(view.salespeopleError) || undefined}
-            >
-              <User className="size-4 shrink-0 text-muted-foreground" />
-              <span className="min-w-0 flex-1 truncate text-left">
-                <SelectValue placeholder={view.salespeopleLoading ? 'Cargando vendedoras…' : 'Elige la vendedora'} />
-              </span>
-            </SelectTrigger>
-            <SelectContent>
-              {view.salespeople.map((salesperson) => (
-                <SelectItem key={salesperson.id} value={salesperson.id}>{salesperson.name}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          {view.canCreateSalesperson ? (
-            <Button type="button" variant="ghost" size="sm" className="h-9 cursor-pointer text-muted-foreground" onClick={view.openSalespersonCreator}>
-              <UserPlus /> Nueva
-            </Button>
-          ) : null}
-        </>
+        <div className="w-full min-w-0 space-y-1.5 sm:w-auto">
+          <Label id="salesperson-label" htmlFor="salesperson-id" className="text-xs">Vendedor</Label>
+          <div className="flex items-center gap-2">
+            <SalespersonPicker view={view} />
+            {view.canCreateSalesperson ? (
+              <Button type="button" variant="ghost" size="sm" className="h-10 shrink-0 cursor-pointer text-muted-foreground" aria-label="Agregar vendedor" onClick={view.openSalespersonCreator}>
+                <UserPlus /> Agregar
+              </Button>
+            ) : null}
+          </div>
+          {view.salespeopleError ? <p id="salesperson-error" className="text-xs text-destructive">{view.salespeopleError}</p> : null}
+        </div>
       ) : null}
       {view.isAdmin ? (
-        <div className="sm:ml-auto">
+        <div className="space-y-1.5 sm:ml-auto">
+          <Label htmlFor="order-date" className="text-xs">Fecha de registro</Label>
           <OrderRegistrationDatePicker id="order-date" value={view.orderDate} onChange={view.setOrderDate} />
         </div>
       ) : null}
-      {view.salespeopleError ? <p className="w-full text-xs text-destructive">{view.salespeopleError}</p> : null}
     </div>
   );
 }
@@ -690,11 +761,12 @@ function ShalomLabelFields({ view }: { view: SaleFormView }) {
     view.setShalomLabel((current) => ({ ...current, [field]: value }));
 
   return (
-    <FieldRow label="Etiqueta Shalom">
-      <div className="space-y-3 rounded-md bg-muted/50 p-3 ring-1 ring-border">
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="space-y-1 sm:col-span-2">
-            <Label htmlFor="shalom-name" className="text-[11px] text-muted-foreground">Nombre completo</Label>
+    <fieldset className="@container min-w-0">
+      <legend className="mb-2.5 text-sm font-semibold">Etiqueta Shalom</legend>
+      <div className="space-y-3 border-t border-border pt-3">
+        <div className="grid gap-3 @min-[20rem]:grid-cols-2">
+          <div className="min-w-0 space-y-1 @min-[20rem]:col-span-2">
+            <Label htmlFor="shalom-name" className="text-xs">Nombre completo</Label>
             <Input
               id="shalom-name"
               value={label.name}
@@ -704,8 +776,8 @@ function ShalomLabelFields({ view }: { view: SaleFormView }) {
               className="bg-background"
             />
           </div>
-          <div className="space-y-1">
-            <Label htmlFor="shalom-dni" className="text-[11px] text-muted-foreground">DNI</Label>
+          <div className="min-w-0 space-y-1">
+            <Label htmlFor="shalom-dni" className="text-xs">DNI</Label>
             <Input
               id="shalom-dni"
               value={label.dni}
@@ -716,35 +788,35 @@ function ShalomLabelFields({ view }: { view: SaleFormView }) {
               className={cn('bg-background tabular-nums', NUMBER_INPUT)}
             />
           </div>
-          <div className="space-y-1">
-            <Label htmlFor="shalom-phone" className="text-[11px] text-muted-foreground">Celular</Label>
+          <div className="min-w-0 space-y-1">
+            <Label htmlFor="shalom-phone" className="text-xs">Celular</Label>
             <Input
               id="shalom-phone"
               value={label.phone}
               onChange={(event) => set('phone')(event.target.value.replace(/[^\d /]/g, '').slice(0, 40))}
-              placeholder="999 999 999 / 988 888 888"
+              placeholder="999 999 999 / …"
               inputMode="tel"
               autoComplete="off"
               className="bg-background tabular-nums"
             />
           </div>
-          <div className="space-y-1 sm:col-span-2">
-            <Label htmlFor="shalom-sede" className="text-[11px] text-muted-foreground">Sede</Label>
+          <div className="min-w-0 space-y-1 @min-[20rem]:col-span-2">
+            <Label htmlFor="shalom-sede" className="text-xs">Sede</Label>
             <Input
               id="shalom-sede"
               value={label.sede}
               onChange={(event) => set('sede')(event.target.value)}
-              placeholder="Arequipa / Alto Selva Alegre / Av Lima"
+              placeholder="Ej. Alto Selva Alegre"
               autoComplete="off"
               className="bg-background"
             />
           </div>
         </div>
         <p className="text-xs text-muted-foreground">
-          Toma los datos del cliente; puedes cambiarlos. La etiqueta se imprime al confirmar el pedido y desde la bandeja.
+          Puedes cambiar estos datos para la etiqueta. Imprímela al confirmar el pedido o desde la bandeja.
         </p>
       </div>
-    </FieldRow>
+    </fieldset>
   );
 }
 
@@ -873,9 +945,9 @@ export function EntregaStep({ view }: { view: SaleFormView }) {
   return (
     <StepPanel title="¿Cómo le llega?" hint="Elige envío o recojo, con quién sale y a dónde." icon={Truck}>
       <div className="grid gap-6 xl:grid-cols-2 xl:items-start">
-        <div className="space-y-6">
+        <div className="@container min-w-0 space-y-6">
           <Question title="Entrega">
-            <div role="radiogroup" aria-label="Método de entrega" className="grid gap-2 sm:grid-cols-2">
+            <div role="radiogroup" aria-label="Método de entrega" className="grid gap-2 @min-[24rem]:grid-cols-2">
               <OptionCard
                 selected={envio}
                 onSelect={() => chooseDelivery('envio')}
@@ -895,7 +967,7 @@ export function EntregaStep({ view }: { view: SaleFormView }) {
           {envio ? (
             <>
               <Question title="¿Con quién sale?" hint={view.courierHint}>
-                <div role="radiogroup" aria-label="Reparto" className="grid gap-2 sm:grid-cols-2">
+                <div role="radiogroup" aria-label="Reparto" className="grid gap-2 @min-[24rem]:grid-cols-2">
                   {orderedCarriers.map((option) => (
                     <OptionCard
                       key={option.value}
@@ -932,6 +1004,7 @@ export function EntregaStep({ view }: { view: SaleFormView }) {
                     <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-sm text-muted-foreground">S/</span>
                     <Input
                       id="seller-shipping"
+                      aria-label="Cuánto cobras por el envío"
                       type="number"
                       inputMode="decimal"
                       min={0}
@@ -944,7 +1017,6 @@ export function EntregaStep({ view }: { view: SaleFormView }) {
                   </div>
                 </Question>
               ) : null}
-              {view.shippingCarrier === SHALOM_CARRIER ? <ShalomLabelFields view={view} /> : null}
             </>
           ) : null}
           <Question title={envio ? '¿Para cuándo?' : '¿Cuándo recoge?'}>
@@ -956,8 +1028,9 @@ export function EntregaStep({ view }: { view: SaleFormView }) {
             />
           </Question>
         </div>
-        <div className="space-y-6">
+        <div className="min-w-0 space-y-6">
           {envio ? (
+            <>
               <Question title="¿A dónde va?" hint={view.shippingCarrier === DINSIDES_CARRIER ? 'Cobertura de Dinsides en Lima y Callao.' : undefined}>
                 {view.shippingCarrier === DINSIDES_CARRIER ? (
                   <DinsidesDestination view={view} />
@@ -969,6 +1042,8 @@ export function EntregaStep({ view }: { view: SaleFormView }) {
                   />
                 )}
               </Question>
+              {view.shippingCarrier === SHALOM_CARRIER ? <ShalomLabelFields view={view} /> : null}
+            </>
           ) : (
             <Question title="Dónde recoge">
               <PickupCard origin={view.fleetOrigin} />
