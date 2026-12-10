@@ -1,11 +1,17 @@
 name: Publish release
 
+# Runs on the push that a merged pull request creates on main.
+# `pull_request_target` started failing at startup (since 2026-12-03), so the
+# merged pull request is looked up from the commit instead.
 on:
-  pull_request_target:
+  push:
     branches:
       - main
-    types:
-      - closed
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Merge commit on main to release (defaults to the latest main commit)
+        required: false
 
 permissions:
   contents: write
@@ -18,28 +24,55 @@ concurrency:
 jobs:
   release:
     name: GitHub Release
-    if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     steps:
+      - name: Find merged pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ inputs.sha || github.sha }}
+        shell: bash
+        run: |
+          pr_json="$(gh api "repos/$REPOSITORY/commits/$SHA/pulls" \
+            --jq "[.[] | select(.merged_at != null and .base.ref == \"main\" and .merge_commit_sha == \"$SHA\")][0] // empty")"
+          if [[ -z "$pr_json" ]]; then
+            echo "No merged pull request into main has $SHA as its merge commit; nothing to release."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          {
+            echo "found=true"
+            echo "sha=$SHA"
+            echo "number=$(jq -r .number <<<"$pr_json")"
+            echo "labels=$(jq -c '[.labels[].name]' <<<"$pr_json")"
+            echo "body<<PR_BODY_EOF"
+            jq -r '.body // ""' <<<"$pr_json"
+            echo "PR_BODY_EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Check out merged commit
+        if: steps.pr.outputs.found == 'true'
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          ref: ${{ steps.pr.outputs.sha }}
           fetch-depth: 0
 
       - name: Revalidate merged version
+        if: steps.pr.outputs.found == 'true'
         env:
-          ALLOW_EXISTING_TAG_SHA: ${{ github.event.pull_request.merge_commit_sha }}
-          BASE_SHA: ${{ github.event.pull_request.merge_commit_sha }}^1
-          RELEASE_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
-          PR_BODY: ${{ github.event.pull_request.body }}
+          ALLOW_EXISTING_TAG_SHA: ${{ steps.pr.outputs.sha }}
+          BASE_SHA: ${{ steps.pr.outputs.sha }}^1
+          RELEASE_LABELS: ${{ steps.pr.outputs.labels }}
+          PR_BODY: ${{ steps.pr.outputs.body }}
         run: node scripts/validate-release-version.mjs
 
       - name: Create Git tag and GitHub Release
+        if: steps.pr.outputs.found == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          MERGE_SHA: ${{ steps.pr.outputs.sha }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
           REPOSITORY: ${{ github.repository }}
         shell: bash
         run: |
