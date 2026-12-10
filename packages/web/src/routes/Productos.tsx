@@ -51,6 +51,19 @@ import {
   simulatePublicationPreview,
 } from '../lib/publication-preview';
 import { marketplaceProductUrl } from '../lib/marketplace-url';
+import {
+  MEDUSA_STOCK_HINT,
+  isMedusaListing,
+  isMedusaPublished,
+  medusaPublicationPresentation,
+  medusaPublicationSuccessMessage,
+  medusaPublishCopy,
+  medusaStoreName,
+  medusaStoreUrl,
+  medusaUnpublishCopy,
+  publicationWasApplied,
+  type MedusaPublicationTone,
+} from '../lib/medusa-listing';
 import { catalogSalesPace, catalogStockHint, type CatalogSalesPaceTone } from '../lib/catalog-product-pace';
 import {
   catalogColumnSortAria,
@@ -104,6 +117,7 @@ type Listing = {
   id: number;
   productId: number;
   channelCode: string;
+  channelAccountId?: number | null;
   companyId: number;
   companyName?: string;
   sellerSku: string;
@@ -126,7 +140,7 @@ type AssociationCandidate = Listing & {
 };
 
 type AssociationAvailability = 'recommended' | 'all';
-type AssociationChannel = 'all' | 'falabella' | 'ripley' | 'mercado_libre';
+type AssociationChannel = 'all' | 'falabella' | 'ripley' | 'mercado_libre' | 'medusa';
 type Product = {
   id: number;
   mainSku: string;
@@ -504,6 +518,7 @@ function metadataStatus(listing: Listing, key: string) {
 }
 
 function isActivelyPublished(listing: Listing) {
+  if (isMedusaListing(listing)) return isMedusaPublished(listing);
   if (String(listing.status).toLowerCase() !== 'active' || !metadataBoolean(listing, 'isPublished')) return false;
   if (listing.metadata?.isSellable === false) return false;
   if (String(listing.channelCode).toLowerCase() !== 'falabella') return true;
@@ -512,7 +527,17 @@ function isActivelyPublished(listing: Listing) {
     && metadataStatus(listing, 'qcStatus') === 'approved';
 }
 
+const MEDUSA_TONE_CLASS: Record<MedusaPublicationTone, string> = {
+  visible: 'text-emerald-700 dark:text-emerald-300',
+  muted: 'text-muted-foreground',
+  warn: 'text-amber-700 dark:text-amber-300',
+};
+
 function publicationPresentation(listing: Listing) {
+  if (isMedusaListing(listing)) {
+    const medusa = medusaPublicationPresentation(listing);
+    return { visible: medusa.visible, label: medusa.label, className: MEDUSA_TONE_CLASS[medusa.tone] };
+  }
   if (isActivelyPublished(listing)) {
     return { visible: true, label: 'Visible', className: 'text-emerald-700 dark:text-emerald-300' };
   }
@@ -613,7 +638,7 @@ export default function Productos() {
   const [productNavigationBusy, setProductNavigationBusy] = useState(false);
   const [detailTab, setDetailTab] = useState<'overview' | 'listings' | 'inventory' | 'sales' | 'returns'>('overview');
   const [salesRange, setSalesRange] = useState<'30' | '90' | '365' | 'all'>('30');
-  const [modal, setModal] = useState<'create' | 'adjust' | 'seller_stock' | 'image' | 'associate_listing' | 'publish_visual' | 'unpublish_visual' | null>(null);
+  const [modal, setModal] = useState<'create' | 'adjust' | 'seller_stock' | 'image' | 'associate_listing' | 'publish_visual' | 'unpublish_visual' | 'publish_store' | null>(null);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState('');
   const [actionMessage, setActionMessage] = useState('');
@@ -628,6 +653,7 @@ export default function Productos() {
   const [publishVisual, setPublishVisual] = useState(initialPublishVisual);
   const [publicationBusyListingId, setPublicationBusyListingId] = useState<number | null>(null);
   const [unpublishListing, setUnpublishListing] = useState<Listing | null>(null);
+  const [publishStoreListing, setPublishStoreListing] = useState<Listing | null>(null);
   const [unpublishConfirmation, setUnpublishConfirmation] = useState('');
   const [associationProduct, setAssociationProduct] = useState<Product | null>(null);
   const [associationSearch, setAssociationSearch] = useState('');
@@ -815,7 +841,7 @@ export default function Productos() {
         productId: associationProduct.id,
         search: associationSubmittedSearch,
         channelCode: associationChannel === 'all' ? undefined : associationChannel,
-        channelCodes: associationChannel === 'all' ? 'falabella,ripley,mercado_libre' : undefined,
+        channelCodes: associationChannel === 'all' ? 'falabella,ripley,mercado_libre,medusa' : undefined,
         availability: associationAvailability,
         limit: ASSOCIATION_PAGE_SIZE,
         offset: associationPage * ASSOCIATION_PAGE_SIZE,
@@ -837,7 +863,7 @@ export default function Productos() {
     ...listing,
     candidateKey: listing.candidateSource === 'catalog'
       ? `listing:${listing.id}`
-      : `remote:${listing.channelCode}:${listing.companyId}:${listing.sellerSku}`,
+      : `remote:${listing.channelCode}:${listing.channelAccountId != null ? `${listing.channelAccountId}:` : ''}${listing.companyId}:${listing.sellerSku}`,
   }));
   const associationCandidateTotal = Number(unlinkedListingsQuery.data?.totalCount || 0);
   const hiddenAssociationCandidateTotal = Number(unlinkedListingsQuery.data?.hiddenByAvailabilityCount || 0);
@@ -1093,6 +1119,7 @@ export default function Productos() {
         listings: selectedListings.map((listing) => listing.candidateSource === 'remote'
           ? {
               channelCode: listing.channelCode,
+              ...(listing.channelAccountId != null ? { channelAccountId: listing.channelAccountId } : {}),
               companyId: listing.companyId,
               sellerSku: listing.sellerSku,
               shopSku: listing.shopSku,
@@ -1199,6 +1226,13 @@ export default function Productos() {
       setModal('unpublish_visual');
       return;
     }
+    if (isMedusaListing(listing)) {
+      setPublishStoreListing(listing);
+      setActionError('');
+      setActionMessage('');
+      setModal('publish_store');
+      return;
+    }
     setActionMessage('');
     setPublicationBusyListingId(listing.id);
     void runAction(
@@ -1206,6 +1240,26 @@ export default function Productos() {
       () => 'Publicación enviada. Puedes continuar; te avisaremos cuando esté lista.',
       false,
     ).finally(() => setPublicationBusyListingId(null));
+  };
+
+  const publicationResultMessage = (listing: Listing, result: unknown, queuedMessage: string) => (
+    publicationWasApplied(result) ? medusaPublicationSuccessMessage(listing) : queuedMessage
+  );
+
+  const submitStorePublish = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!publishStoreListing) return;
+    const listing = publishStoreListing;
+    setPublicationBusyListingId(listing.id);
+    const updated = await runAction(
+      () => api.updateProductListingPublication(listing.id, { visible: true }),
+      (result) => publicationResultMessage(listing, result, 'Publicación enviada. Puedes continuar; te avisaremos cuando esté lista.'),
+      true,
+    ).finally(() => setPublicationBusyListingId(null));
+    if (updated) {
+      setModal(null);
+      setPublishStoreListing(null);
+    }
   };
 
   const submitPublish = (event: FormEvent) => {
@@ -1226,10 +1280,11 @@ export default function Productos() {
       setActionError('Escribe DESPUBLICAR para confirmar.');
       return;
     }
+    const listing = unpublishListing;
     const updated = await runAction(
-      () => api.updateProductListingPublication(unpublishListing.id, { visible: false }),
-      () => 'Despublicación enviada. Puedes continuar; te avisaremos cuando esté lista.',
-      false,
+      () => api.updateProductListingPublication(listing.id, { visible: false }),
+      (result) => publicationResultMessage(listing, result, 'Despublicación enviada. Puedes continuar; te avisaremos cuando esté lista.'),
+      isMedusaListing(listing),
     );
     if (updated) {
       setModal(null);
@@ -1239,11 +1294,13 @@ export default function Productos() {
   };
 
   const publishCopy = publicationPreviewCopy('publish');
-  const unpublishCopy = {
-    title: 'Confirmar despublicación',
-    subtitle: 'El cambio se enviará a Falabella.',
-    submit: 'Despublicar',
-  };
+  const unpublishCopy = unpublishListing && isMedusaListing(unpublishListing)
+    ? medusaUnpublishCopy(unpublishListing)
+    : {
+        title: 'Confirmar despublicación',
+        subtitle: 'El cambio se enviará a Falabella.',
+        submit: 'Despublicar',
+      };
   const visibleError = error || (queryError instanceof Error ? queryError.message : queryError ? 'No se pudo cargar el catálogo.' : '');
   const visualListingExists = Boolean(selectedProduct?.listings?.some((listing) => (
     listing.channelCode === publishVisual.channelCode
@@ -1507,7 +1564,7 @@ export default function Productos() {
         onPreviousProduct={() => void navigateProduct('previous')}
         onNextProduct={() => void navigateProduct('next')}
         onClose={() => { setSelectedId(null); setDetailTab('overview'); }}
-        holdOpen={modal === 'adjust' || modal === 'seller_stock' || modal === 'image' || modal === 'publish_visual' || modal === 'unpublish_visual'}
+        holdOpen={modal === 'adjust' || modal === 'seller_stock' || modal === 'image' || modal === 'publish_visual' || modal === 'unpublish_visual' || modal === 'publish_store'}
         onOpenImage={openProductImage}
         onAdjust={openAdjust}
         onEditImage={() => {
@@ -1645,7 +1702,7 @@ export default function Productos() {
                   autoFocus
                 />
               </div>
-              <Select value={associationChannel} onValueChange={(value: AssociationChannel) => { setAssociationChannel(value); setAssociationListingIds([]); setAssociationPage(0); }}><SelectTrigger className="h-10" aria-label="Filtrar por canal"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">Todos los canales</SelectItem><SelectItem value="falabella">Falabella</SelectItem><SelectItem value="ripley">Ripley</SelectItem><SelectItem value="mercado_libre">Mercado Libre</SelectItem></SelectContent></Select>
+              <Select value={associationChannel} onValueChange={(value: AssociationChannel) => { setAssociationChannel(value); setAssociationListingIds([]); setAssociationPage(0); }}><SelectTrigger className="h-10" aria-label="Filtrar por canal"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">Todos los canales</SelectItem><SelectItem value="falabella">Falabella</SelectItem><SelectItem value="ripley">Ripley</SelectItem><SelectItem value="mercado_libre">Mercado Libre</SelectItem><SelectItem value="medusa">Tienda (Medusa)</SelectItem></SelectContent></Select>
               <Select value={associationAvailability} onValueChange={(value: AssociationAvailability) => { setAssociationAvailability(value); setAssociationListingIds([]); setAssociationPage(0); }}><SelectTrigger className="h-10" aria-label="Filtrar por disponibilidad"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="recommended">Activos con stock</SelectItem><SelectItem value="all">Cualquier estado</SelectItem></SelectContent></Select>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto" aria-label="Productos disponibles para asociar">
@@ -1745,12 +1802,21 @@ export default function Productos() {
       </form></Modal>}
 
       {modal === 'unpublish_visual' && unpublishListing && <Modal title={unpublishCopy.title} subtitle={unpublishCopy.subtitle} onClose={() => { setModal(null); setUnpublishListing(null); setUnpublishConfirmation(''); }}><form onSubmit={submitUnpublish} className="space-y-4">
-        <div className="rounded-lg bg-red-50 px-3 py-3 text-sm text-red-800"><ShieldAlert className="mr-2 inline h-4 w-4" />Despublicar puede detener ventas en <strong>{sellerShortName(unpublishListing.companyName)}</strong>. Requiere confirmación explícita.</div>
-        <div className="grid grid-cols-2 gap-3 text-sm"><InfoValue label="Canal" value={channelLabel(unpublishListing.channelCode)} /><InfoValue label="SKU seller" value={unpublishListing.sellerSku} /></div>
+        <div className="rounded-lg bg-red-50 px-3 py-3 text-sm text-red-800"><ShieldAlert className="mr-2 inline h-4 w-4" />{isMedusaListing(unpublishListing) ? 'Pasar a borrador detiene las ventas en ' : 'Despublicar puede detener ventas en '}<strong>{isMedusaListing(unpublishListing) ? medusaStoreName(unpublishListing) : sellerShortName(unpublishListing.companyName)}</strong>. Requiere confirmación explícita.</div>
+        <div className="grid grid-cols-2 gap-3 text-sm"><InfoValue label="Canal" value={isMedusaListing(unpublishListing) ? medusaStoreName(unpublishListing) : channelLabel(unpublishListing.channelCode)} /><InfoValue label="SKU seller" value={unpublishListing.sellerSku} /></div>
         <Field label={`Escribe ${UNPUBLISH_CONFIRMATION_TEXT} para confirmar`} value={unpublishConfirmation} onChange={setUnpublishConfirmation} required />
         <ActionFeedback error={actionError} message={actionMessage} />
         <div className="flex justify-end border-t border-border pt-4"><button disabled={busy || unpublishConfirmation !== UNPUBLISH_CONFIRMATION_TEXT} className="inline-flex h-9 items-center justify-center gap-2 rounded-md bg-red-600 px-4 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-40" type="submit">{busy && <Loader2 className="h-4 w-4 animate-spin" />}{unpublishCopy.submit}</button></div>
       </form></Modal>}
+
+      {modal === 'publish_store' && publishStoreListing && (() => {
+        const copy = medusaPublishCopy(publishStoreListing);
+        return <Modal title={copy.title} subtitle={copy.subtitle} onClose={() => { setModal(null); setPublishStoreListing(null); }}><form onSubmit={submitStorePublish} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3 text-sm"><InfoValue label="Seller" value={sellerShortName(publishStoreListing.companyName || `Empresa ${publishStoreListing.companyId}`)} /><InfoValue label="SKU seller" value={publishStoreListing.sellerSku} /></div>
+          <ActionFeedback error={actionError} message={actionMessage} />
+          <div className="flex justify-end gap-2 border-t border-border pt-4"><Button type="button" variant="outline" onClick={() => { setModal(null); setPublishStoreListing(null); }} disabled={busy}>Cancelar</Button><Button type="submit" disabled={busy}>{busy && <Loader2 className="animate-spin" />}{copy.submit}</Button></div>
+        </form></Modal>;
+      })()}
     </div>
   );
 }
@@ -2110,7 +2176,7 @@ const ExpandedProductPublications = memo(function ExpandedProductPublications({
             </div>
             <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 sm:hidden">
               <div><span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Precio</span><SellerPrice listing={listing} /></div>
-              <div><span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Stock seller</span><SellerStock listing={listing} /></div>
+              <div><span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">{isMedusaListing(listing) ? 'Stock tienda' : 'Stock seller'}</span><SellerStock listing={listing} /></div>
               <div className="col-span-2 flex items-center justify-between border-t border-border/60 pt-2">
                 <span className={cn('inline-flex items-center gap-1.5 text-xs font-medium', publication.className)}>{publicationPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}{publicationPending ? 'Enviando…' : publication.label}</span>
                 <Switch
@@ -2396,7 +2462,7 @@ function ProductDrawer({
                     <div><dt className="text-xs text-muted-foreground">Shop SKU</dt><dd className="mt-0.5 truncate font-mono text-[13px] text-muted-foreground">{listing.shopSku || '—'}</dd></div>
                   </dl>
                   <div><span className="text-xs text-muted-foreground">Precio</span><SellerPrice listing={listing} /></div>
-                  <div><span className="text-xs text-muted-foreground">Stock seller</span><SellerStock listing={listing} onEdit={() => onEditSellerStock(listing)} /></div>
+                  <div><span className="text-xs text-muted-foreground">{isMedusaListing(listing) ? 'Stock tienda' : 'Stock seller'}</span><SellerStock listing={listing} onEdit={isMedusaListing(listing) ? undefined : () => onEditSellerStock(listing)} /></div>
                 </div>
               </article>;
             })}</div>}
@@ -2634,7 +2700,8 @@ function associationSearchChannels(channel: AssociationChannel) {
   if (channel === 'falabella') return ['Falabella'];
   if (channel === 'ripley') return ['Ripley'];
   if (channel === 'mercado_libre') return ['Mercado Libre'];
-  return ['Falabella', 'Ripley', 'Mercado Libre'];
+  if (channel === 'medusa') return ['Tienda'];
+  return ['Falabella', 'Ripley', 'Mercado Libre', 'Tienda'];
 }
 
 function AssociationCandidatesSkeleton({ search, channel }: { search: string; channel: AssociationChannel }) {
@@ -3160,6 +3227,12 @@ function SellerPrice({ listing }: { listing: Listing }) {
 }
 
 function SellerStock({ listing, onEdit }: { listing: Listing; onEdit?: () => void }) {
+  if (isMedusaListing(listing)) {
+    return <div>
+      <strong className="block text-sm">{formatNumber(listing.marketplaceQuantity)} u</strong>
+      <small className="block leading-4 text-muted-foreground" title="Zentofact envía el stock disponible a la tienda automáticamente.">{MEDUSA_STOCK_HINT}</small>
+    </div>;
+  }
   const sellerStock = metadataNumber(listing, 'sellerWarehouseQuantity');
   const fulfillmentStock = metadataNumber(listing, 'fulfillmentQuantity');
   const stockSource = listing.metadata?.stockSource;
@@ -3217,6 +3290,17 @@ function ChannelBadge({ value, listing }: { value: string; listing?: Listing }) 
       Ripley
     </MarketplaceProductLink>;
   }
+  if (compact === 'medusa') {
+    const storeName = medusaStoreName(listing);
+    const href = listing ? medusaStoreUrl(listing) : null;
+    const badgeClassName = 'inline-flex min-h-11 shrink-0 items-center gap-1 overflow-hidden rounded-md bg-muted px-1.5 text-[11px] font-medium text-muted-foreground sm:min-h-6';
+    const mark = <Store className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
+    if (!listing || !href) return <span className={badgeClassName} title={storeName}>{mark} {storeName}</span>;
+
+    return <MarketplaceProductLink href={href} listing={listing} marketplace={storeName} className={badgeClassName}>
+      {mark} {storeName}
+    </MarketplaceProductLink>;
+  }
   if (compact === 'mercadolibre') {
     const href = listing ? marketplaceProductUrl(listing) : null;
     const badgeClassName = 'inline-flex min-h-11 shrink-0 items-center gap-1 overflow-hidden rounded-md bg-amber-50 px-1.5 text-[11px] font-medium text-amber-800 sm:min-h-6';
@@ -3230,7 +3314,7 @@ function ChannelBadge({ value, listing }: { value: string; listing?: Listing }) 
   return <span className={cn('inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium bg-slate-100 text-slate-700')}>{channelLabel(normalized)}</span>;
 }
 
-function MarketplaceProductLink({ href, listing, marketplace, className, children }: { href: string; listing: Listing; marketplace: 'Falabella' | 'Ripley' | 'Mercado Libre'; className: string; children: ReactNode }) {
+function MarketplaceProductLink({ href, listing, marketplace, className, children }: { href: string; listing: Listing; marketplace: string; className: string; children: ReactNode }) {
   return <a
       href={href}
       target="_blank"
@@ -3254,6 +3338,7 @@ function channelLabel(value: string) {
   if (compact === 'falabella') return 'Falabella';
   if (compact === 'ripley') return 'Ripley';
   if (compact === 'mercadolibre') return 'Mercado Libre';
+  if (compact === 'medusa') return 'Tienda';
   const readable = normalized.replace(/[_-]+/g, ' ').trim();
   return readable ? readable.charAt(0).toUpperCase() + readable.slice(1) : 'Externo';
 }

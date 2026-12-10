@@ -183,6 +183,9 @@ export function createMedusaClient({
     listProducts(query) {
       return request('GET', '/admin/products', { query });
     },
+    async getProduct(id, fields) {
+      return (await request('GET', `/admin/products/${enc(id)}`, { query: fields ? { fields } : undefined })).product;
+    },
     updateProduct(id, body) {
       return request('POST', `/admin/products/${enc(id)}`, { body });
     },

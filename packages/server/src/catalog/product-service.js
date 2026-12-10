@@ -92,6 +92,7 @@ function sellerStockSql() {
     from product_listings stock_listing
     where stock_listing.product_id=p.id
       and ${publishedListingCondition('stock_listing')}
+      and stock_listing.channel_code <> 'medusa'
   )`;
 }
 
@@ -177,7 +178,7 @@ export function listingStatsSql(productId) {
       filter (where l.status='active' and coalesce(l.metadata->>'effectivePrice', l.metadata->>'price') ~ '^[0-9]+([.][0-9]+)?$') as seller_price_min,
     max((coalesce(l.metadata->>'effectivePrice', l.metadata->>'price'))::numeric)
       filter (where l.status='active' and coalesce(l.metadata->>'effectivePrice', l.metadata->>'price') ~ '^[0-9]+([.][0-9]+)?$') as seller_price_max,
-    coalesce(sum(l.marketplace_quantity) filter (where ${publishedListingCondition('l')}), 0) as seller_stock_total
+    coalesce(sum(l.marketplace_quantity) filter (where ${publishedListingCondition('l')} and l.channel_code <> 'medusa'), 0) as seller_stock_total
   from product_listings l
   where l.product_id=${productId}`;
 }
@@ -460,7 +461,7 @@ async function summarizeProducts(filters = {}, db) {
        select
          count(distinct l.company_id) filter (where l.status <> 'unlinked') as sellers_count,
          count(distinct l.company_id) filter (where ${publishedListingCondition('l')}) as published_sellers_count,
-         coalesce(sum(l.marketplace_quantity) filter (where ${publishedListingCondition('l')}), 0) as seller_stock_total,
+         coalesce(sum(l.marketplace_quantity) filter (where ${publishedListingCondition('l')} and l.channel_code <> 'medusa'), 0) as seller_stock_total,
          min((coalesce(l.metadata->>'effectivePrice', l.metadata->>'price'))::numeric)
            filter (where l.status='active' and coalesce(l.metadata->>'effectivePrice', l.metadata->>'price') ~ '^[0-9]+([.][0-9]+)?$') as listing_price
        from product_listings l
@@ -602,7 +603,7 @@ export async function getProduct(id, db) {
              filter (where l.status='active' and coalesce(l.metadata->>'effectivePrice', l.metadata->>'price') ~ '^[0-9]+([.][0-9]+)?$') as seller_price_min,
            max((coalesce(l.metadata->>'effectivePrice', l.metadata->>'price'))::numeric)
              filter (where l.status='active' and coalesce(l.metadata->>'effectivePrice', l.metadata->>'price') ~ '^[0-9]+([.][0-9]+)?$') as seller_price_max,
-           coalesce(sum(l.marketplace_quantity) filter (where ${publishedListingCondition('l')}), 0) as seller_stock_total
+           coalesce(sum(l.marketplace_quantity) filter (where ${publishedListingCondition('l')} and l.channel_code <> 'medusa'), 0) as seller_stock_total
          from product_listings l
          where l.product_id=p.id
        ) listing_stats

@@ -108,6 +108,8 @@ const COMPACT_LISTING_METADATA_KEYS = [
   'isSellable', 'sellabilityReason', 'contentScore',
   'isPublished', 'status', 'marketplaceStatus', 'qcStatus',
   'url',
+  // Tienda Medusa (medusa/listings.js).
+  'source', 'storeName', 'soldOutDraft', 'handle',
 ];
 
 export function mapCompactListing(row) {
