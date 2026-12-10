@@ -1011,7 +1011,7 @@ app.patch('/order-management/orders/:id', requireAdmin(), async (c) => {
       actorUserId: c.get('user')?.id,
     });
     return order ? ok(c, order) : c.json({ error: 'Pedido no encontrado.' }, 404);
-  } catch (e) { return fail(c, e, 400); }
+  } catch (e) { return fail(c, e, Number(e?.status || 400)); }
 });
 
 // ── Catálogo canónico e inventario compartido ──

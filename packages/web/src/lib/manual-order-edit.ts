@@ -21,6 +21,7 @@ export type ManualOrderEditDraft = {
   deliveryType: 'envio' | 'recojo';
   carrier: string;
   address: string;
+  district?: string;
   reference: string;
   deliveryDate: string;
   lines: ManualOrderEditLine[];
@@ -71,6 +72,7 @@ export function buildManualOrderEditPayload(draft: ManualOrderEditDraft) {
       type: draft.deliveryType,
       carrier: envio ? String(draft.carrier || '').trim() : '',
       address: String(draft.address || '').trim(),
+      ...(draft.district !== undefined && envio && draft.carrier === 'dinsides' ? { district: draft.district.trim() } : {}),
       reference: String(draft.reference || '').trim(),
     },
     deliveryDate: String(draft.deliveryDate || '').trim(),

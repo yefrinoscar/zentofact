@@ -1,3 +1,4 @@
+import { DINSIDES_ORDER_LOCK, hasOpenShipment, manualDinsidesSchedule } from './dinsides/shipment.js';
 import { orderDateTimestamp } from './order-date.js';
 import { listOrderDocuments } from './order-documents.js';
 import { loadOwnFleetConfig } from './own-fleet-config.js';
@@ -640,6 +641,12 @@ async function ingestOrderInTransaction(input, db) {
         replayed: true,
       };
     }
+  }
+  if (!existing && input.source === 'manual' && account.channelCode === 'manual') {
+    delete order.metadata.dinsidesAuto;
+    delete order.metadata.dinsides;
+    const schedule = manualDinsidesSchedule(order.shipping);
+    if (schedule) order.metadata.dinsidesAuto = schedule;
   }
   const isStale = Boolean(
     existing?.provider_updated_at
@@ -2108,7 +2115,7 @@ export async function updateOrderItemCommission(orderId, itemId, input = {}, db)
 }
 
 const MANUAL_EDIT_CUSTOMER_KEYS = ['name', 'phone', 'documentType', 'documentNumber', 'legalName'];
-const MANUAL_EDIT_SHIPPING_TEXT_KEYS = ['address', 'reference'];
+const MANUAL_EDIT_SHIPPING_TEXT_KEYS = ['address', 'district', 'reference'];
 const MANUAL_EDIT_DELIVERY_TYPES = ['envio', 'recojo'];
 
 /** Copia los campos de texto editables sobre el objeto actual; vacío borra la clave. */
@@ -2147,6 +2154,7 @@ export async function updateManualOrder(orderId, input = {}, db) {
   const client = await pool.connect();
   try {
     await client.query('begin');
+    await client.query('select pg_advisory_xact_lock(hashtext($1), $2::int)', [DINSIDES_ORDER_LOCK, positiveInt(orderId, 'orderId')]);
     const result = await updateManualOrderWithDb(orderId, input, client);
     await client.query('commit');
     return result;
@@ -2183,6 +2191,10 @@ async function updateManualOrderWithDb(orderId, input, db) {
     throw new Error('No se puede editar un pedido anulado o devuelto.');
   }
 
+  if (hasOpenShipment(existing)) {
+    throw Object.assign(new Error('El envío Dinsides ya se creó. Anúlalo para editar la venta.'), { status: 409 });
+  }
+
   const customerPatch = jsonObject(input.customer);
   const shippingPatch = jsonObject(input.shipping);
   const nextCustomer = mergedTextObject(existing.customer, customerPatch, MANUAL_EDIT_CUSTOMER_KEYS);
@@ -2199,6 +2211,15 @@ async function updateManualOrderWithDb(orderId, input, db) {
     else delete nextShipping.carrier;
   }
   assertManualEnvioCarrier(nextShipping, 'manual');
+  if (nextShipping.carrier === 'dinsides') {
+    if ('name' in customerPatch && nextCustomer.name !== existing.customer?.name) nextShipping.recipient = nextCustomer.name;
+    if ('phone' in customerPatch && nextCustomer.phone !== existing.customer?.phone) nextShipping.phone = nextCustomer.phone;
+    if (nextShipping.address !== existing.shipping?.address || nextShipping.district !== existing.shipping?.district) {
+      delete nextShipping.lat;
+      delete nextShipping.lng;
+      delete nextShipping.location;
+    }
+  }
 
   let promisedShippingAt = null;
   if (input.deliveryDate !== undefined && input.deliveryDate !== null && input.deliveryDate !== '') {
@@ -2242,6 +2263,16 @@ async function updateManualOrderWithDb(orderId, input, db) {
     )).rows[0];
     subtotal = roundMoney(sum?.subtotal);
     total = roundMoney(subtotal + (existing.shipping_amount == null ? 0 : Number(existing.shipping_amount)));
+  }
+
+  if (!nextMetadata.dinsides || existing.shipping?.carrier !== nextShipping.carrier || existing.shipping?.type !== nextShipping.type) {
+    const schedule = manualDinsidesSchedule(nextShipping, nextMetadata.dinsidesAuto?.programadoPara && nextMetadata.dinsidesAuto);
+    if (schedule) nextMetadata.dinsidesAuto = schedule;
+    else delete nextMetadata.dinsidesAuto;
+  }
+  if (nextMetadata.collectOnDelivery?.carrier === 'dinsides') {
+    if (nextShipping.carrier === 'dinsides') nextMetadata.collectOnDelivery = { ...nextMetadata.collectOnDelivery, amount: total };
+    else delete nextMetadata.collectOnDelivery;
   }
 
   const updated = await db.query(

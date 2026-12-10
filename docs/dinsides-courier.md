@@ -70,6 +70,17 @@ Para envíos creados a mano en el portal de Dinsides (por ejemplo, el pedido L-B
 - 409 si el pedido ya tiene otro envío vigente (anúlalo primero) o si el envío está anulado en Dinsides. El mismo código refresca el envío. Si `referencia_externa` no coincide con el número del pedido, se avisa sin bloquear.
 - Todos los envíos reales guardan `trackingUrl` (`https://dinsides.com/seguimiento/<CODIGO>`; los `TEST-…` no tienen): el detalle muestra «Ver seguimiento en Dinsides» y en la bandeja el código es el enlace.
 
+## Ventas registradas (Registrar venta)
+
+Las ventas que registra la vendedora (canal `manual`) también se envían por Dinsides. El courier no lo decide la convención de tienda: lo elige la vendedora, con el de la convención sugerido.
+
+- **Flujo**: Productos (cada uno muestra su courier) → Entrega (courier sugerido; con Dinsides el destino se elige en el mapa de cobertura y la tarifa del distrito llena el precio) → Destinatario (con Dinsides son obligatorios nombre, celular que empiece con 9 y calle y número de al menos 10 letras o números) → Cobro → Resumen.
+- **Cobro**: con Dinsides, por defecto «Cobrar al entregar»: `metadata.collectOnDelivery = { carrier: 'dinsides', amount }` con el total (productos + envío), y el envío se crea con `cobro: { monto, metodo: 'efectivo' }`. La venta queda pendiente de pago y se muestra como «Contra entrega». «Ya pagó» manda `no_cobrar`. Si la cuenta no tiene el método `efectivo`, el alta se rechaza (`COBRO_NO_DISPONIBLE`).
+- **Alta**: «Registrar venta» guarda el pedido y programa la creación del envío para 10 minutos después. El worker revisa la cola cada minuto. En la Bandeja, la venta muestra la hora programada y luego el código, estado y etiqueta. Si falla, «Ver pedido» abre el detalle para corregir o reintentar. La venta se puede editar mientras espera. Con un envío vigente hay que anularlo para editarla.
+- **Sin empresa**: una venta sin empresa usa la única cuenta Dinsides activa y guarda `metadata.dinsides.empresaId`; la sincronización de estados, la etiqueta y la anulación automática buscan por esa empresa.
+- **Despacho y pago**: la venta nace lista para enviar. «En ruta» y «Entregado» actualizan su despacho sin avisar a Medusa. «Entregado» marca como pagada una venta pendiente con cobro Dinsides en efectivo y registra el evento de pago.
+- **Asociar**: «Asociar envío Dinsides» también aparece en ventas registradas a domicilio.
+
 ## Cuerpo del envío
 
 | Campo de Dinsides | Origen |
@@ -83,7 +94,7 @@ Para envíos creados a mano en el portal de Dinsides (por ejemplo, el pedido L-B
 | `servicio` | `entrega` |
 | `tamano` | `estandar` por defecto; `a4` (sobre) desde el diálogo |
 | `contenido` | «2× Producto, 1× Producto» (200 caracteres) |
-| `cobro` | `{ monto: 0, metodo: "no_cobrar" }`: limbo.pe ya cobró con tarjeta |
+| `cobro` | `{ monto: 0, metodo: "no_cobrar" }`: limbo.pe ya cobró con tarjeta. Venta registrada con «Cobrar al entregar»: `{ monto: total, metodo: "efectivo" }` |
 | `fecha_envio` | Fecha prometida del pedido, nunca antes de hoy ni en domingo (hora Lima). Dinsides puede moverla por el corte del turno; el diálogo muestra la final |
 | `observaciones` | Referencia de la dirección |
 | `recojo` | Dirección de recojo (`D-…`) y turno elegidos |

@@ -146,7 +146,7 @@ test('el resumen de pago solo muestra cobrador y constancia cuando aplican', () 
 test('el resumen agrupa cliente, entrega y pago apuntando a su paso del stepper', () => {
   const groups = saleSummaryGroups(validSale(), '2026-08-24');
   assert.deepEqual(groups.map((group) => group.step), ['cliente', 'entrega', 'pago']);
-  assert.deepEqual(groups.map((group) => group.title), ['Cliente', 'Entrega', 'Pago']);
+  assert.deepEqual(groups.map((group) => group.title), ['Destinatario', 'Entrega', 'Cobro']);
 });
 
 test('el desglose de totales cobra el envío una sola vez', () => {

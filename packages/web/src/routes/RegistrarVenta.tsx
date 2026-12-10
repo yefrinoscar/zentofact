@@ -48,7 +48,8 @@ import {
   type MisVentasQuery,
 } from '../lib/mis-ventas-presentation';
 import { readPaymentProof } from '../lib/payment-proof';
-import { isSellerPricedShipping, type ShippingCarrier } from '../lib/shipping-carrier';
+import { SHIPPING_CARRIERS, isSellerPricedShipping, type ShippingCarrier } from '../lib/shipping-carrier';
+import { saleCourierHint, suggestSaleCourier, type StoreShippingCouriers } from '../lib/product-shipping';
 import { DINSIDES_CARRIER, dinsidesAmountInput, quoteDinsidesShipping } from '../lib/dinsides-coverage';
 import type { MapPlace } from '../components/PlacePicker';
 import {
@@ -57,7 +58,6 @@ import {
   resolveShalomLabel,
   type ShalomLabelDraft,
 } from '../lib/shalom-label';
-import { ProductSearchPicker } from '../components/ProductSearchPicker';
 import { useOperatorSnackbar } from '../components/OperatorSnackbar';
 import { Button } from '../components/ui/button';
 import { ClienteStep, EntregaStep, PagoStep, ProductosStep } from './registrar-venta/steps';
@@ -71,6 +71,7 @@ type ChannelAccount = {
   companyId: number;
   channelCode: string;
   active: boolean;
+  settings?: { shippingCouriers?: Partial<StoreShippingCouriers> | null } | null;
 };
 
 export default function RegistrarVenta() {
@@ -94,7 +95,6 @@ export default function RegistrarVenta() {
   const [fiscalAddress, setFiscalAddress] = useState('');
   const [search, setSearch] = useState('');
   const [submittedSearch, setSubmittedSearch] = useState('');
-  const [pickerOpen, setPickerOpen] = useState(false);
   const [lines, setLines] = useState<SaleLine[]>([]);
   const [delivery, setDelivery] = useState<'recojo' | 'envio'>('envio');
   const [deliveryDate, setDeliveryDate] = useState(limaTodayKey);
@@ -104,6 +104,10 @@ export default function RegistrarVenta() {
   const [autoShippingInput, setAutoShippingInput] = useState('');
   const [dropoffPlace, setDropoffPlace] = useState<MapPlace | null>(null);
   const [shippingNote, setShippingNote] = useState('');
+  const [shippingStreet, setShippingStreet] = useState('');
+  /** El vendedor eligió el reparto a mano: la sugerencia ya no lo cambia. */
+  const [carrierTouched, setCarrierTouched] = useState(false);
+  const [collectOnDelivery, setCollectOnDelivery] = useState(true);
   const [shalomLabel, setShalomLabel] = useState<ShalomLabelDraft>({});
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('despues');
   const [receivedBy, setReceivedBy] = useState('');
@@ -113,7 +117,7 @@ export default function RegistrarVenta() {
   const [orderDate, setOrderDate] = useState(limaTodayKey);
   const [dateConfirmationOpen, setDateConfirmationOpen] = useState(false);
 
-  const [stepId, setStepId] = useState<SaleStepId>('cliente');
+  const [stepId, setStepId] = useState<SaleStepId>('productos');
   const [reachedIndex, setReachedIndex] = useState(0);
   const [stepError, setStepError] = useState('');
 
@@ -139,8 +143,9 @@ export default function RegistrarVenta() {
       sortDir: 'desc',
       limit: 12,
     }),
-    enabled: pickerOpen,
+    enabled: stepId === 'productos',
     staleTime: 15_000,
+    placeholderData: (previous) => previous,
   });
 
   const fleetQuery = useQuery({
@@ -164,6 +169,21 @@ export default function RegistrarVenta() {
     [accounts],
   );
   const products = (productsQuery.data?.products || []) as CatalogProductForSale[];
+  // Couriers de la tienda web de la misma empresa (Canales → tienda → Envío): Lima y provincia.
+  const storeCouriers = (
+    accounts.find((account) => account.channelCode === 'external' && account.companyId === manualAccount?.companyId && account.settings?.shippingCouriers)
+    || accounts.find((account) => account.channelCode === 'external' && account.settings?.shippingCouriers)
+  )?.settings?.shippingCouriers ?? null;
+  const suggestCourier = (place: MapPlace | null, method: 'envio' | 'recojo' = delivery) => suggestSaleCourier({
+    delivery: method,
+    place,
+    shippingTypes: lines.map((line) => line.shippingType),
+    couriers: storeCouriers,
+  });
+  const courierSuggestion = suggestCourier(dropoffPlace);
+  const suggestedCarrier = SHIPPING_CARRIERS.some((option) => option.value === courierSuggestion.carrier)
+    ? courierSuggestion.carrier as ShippingCarrier
+    : null;
   const sellerShippingAmount = parseSellerShippingAmount(sellerShippingInput);
   const shippingQuote = delivery === 'envio' && shippingCarrier === OWN_FLEET_CARRIER
     ? quoteOwnFleetShipping(dropoffPlace, fleetConfig)
@@ -195,7 +215,9 @@ export default function RegistrarVenta() {
     shippingCarrier,
     sellerShippingAmount,
     dropoffPlace,
+    shippingStreet,
     shippingNote,
+    collectOnDelivery,
     shalomLabel: shippingCarrier === SHALOM_CARRIER ? resolvedShalomLabel : null,
     paymentMethod,
     receivedBy,
@@ -213,7 +235,18 @@ export default function RegistrarVenta() {
   const blockingStep = firstInvalidSaleStep(saleInput, fleetConfig);
   const blockingMessage = blockingStep ? validateSaleStep(blockingStep, saleInput, fleetConfig) : null;
 
+  /** Pone el courier sugerido mientras el vendedor no haya elegido otro. */
+  const applySuggestedCarrier = (place: MapPlace | null, method: 'envio' | 'recojo' = delivery) => {
+    if (carrierTouched || method !== 'envio') return;
+    const suggestion = suggestCourier(place, method);
+    const carrier = SHIPPING_CARRIERS.find((option) => option.value === suggestion.carrier)?.value;
+    if (!carrier || carrier === shippingCarrier) return;
+    setShippingCarrier(carrier);
+    syncDinsidesPrice(carrier, place);
+  };
+
   const goToStep = (next: SaleStepId, error = '') => {
+    if (next === 'entrega') applySuggestedCarrier(dropoffPlace);
     setStepError(error);
     setStepId(next);
     setReachedIndex((current) => Math.max(current, SALE_STEPS.findIndex((step) => step.id === next)));
@@ -266,11 +299,9 @@ export default function RegistrarVenta() {
         unitPrice: price,
         quantity: 1,
         available,
+        shippingType: product.shippingType ?? null,
       }];
     });
-    setSearch('');
-    setSubmittedSearch('');
-    setPickerOpen(false);
   };
 
   const attachProof = (file: File | undefined) => {
@@ -311,6 +342,7 @@ export default function RegistrarVenta() {
     }
 
     const { orderedAt: _defaultTimestamp, ...salePayload } = payload;
+    const withDinsides = delivery === 'envio' && shippingCarrier === DINSIDES_CARRIER;
     const requestPayload = {
       ...salePayload,
       ...(customDate ? { orderDate, dateConfirmed: true, dateFinalConfirmed: true } : {}),
@@ -371,6 +403,9 @@ export default function RegistrarVenta() {
         queryClient.invalidateQueries({ queryKey: ['managed-orders'] }),
         queryClient.invalidateQueries({ queryKey: ['managed-order-sales-pulse'] }),
       ]);
+      if (withDinsides) {
+        showSnackbar({ message: `Venta ${registered.number} registrada. Envío Dinsides programado en 10 minutos.`, tone: 'success', duration: 8000 });
+      }
       const savedShalomLabel = payload.shipping.shalom;
       if (savedShalomLabel) {
         // El pedido ya existe: la etiqueta se imprime aquí o luego desde la bandeja.
@@ -474,7 +509,10 @@ export default function RegistrarVenta() {
     },
     removeLine: (id) => setLines((current) => current.filter((line) => line.id !== id)),
     delivery,
-    setDelivery,
+    setDelivery: (value) => {
+      setDelivery(value);
+      applySuggestedCarrier(dropoffPlace, value);
+    },
     deliveryDate,
     setDeliveryDate: (value) => {
       setDeliveryDate(value);
@@ -482,6 +520,7 @@ export default function RegistrarVenta() {
     },
     shippingCarrier,
     setShippingCarrier: (value) => {
+      setCarrierTouched(Boolean(value) && value !== suggestedCarrier);
       setShippingCarrier(value);
       syncDinsidesPrice(value, dropoffPlace);
       setStepError('');
@@ -494,7 +533,14 @@ export default function RegistrarVenta() {
     dropoffPlace,
     setDropoffPlace: (place) => {
       setDropoffPlace(place);
-      syncDinsidesPrice(shippingCarrier, place);
+      const suggestion = suggestCourier(place);
+      const suggested = SHIPPING_CARRIERS.find((option) => option.value === suggestion.carrier)?.value;
+      if (!carrierTouched && suggested && suggested !== shippingCarrier) {
+        setShippingCarrier(suggested);
+        syncDinsidesPrice(suggested, place);
+      } else {
+        syncDinsidesPrice(shippingCarrier, place);
+      }
       setStepError('');
     },
     dinsidesQuote,
@@ -506,6 +552,21 @@ export default function RegistrarVenta() {
     },
     shippingNote,
     setShippingNote,
+    shippingStreet,
+    setShippingStreet: (value) => {
+      setShippingStreet(value);
+      setStepError('');
+    },
+    collectOnDelivery,
+    setCollectOnDelivery: (value) => {
+      setCollectOnDelivery(value);
+      if (!value && paymentMethod === 'despues') setPaymentMethod('yape_plin');
+      if (!value && !paidTo) setPaidTo('empresa');
+      setStepError('');
+    },
+    courierSuggestion,
+    suggestedCarrier,
+    courierHint: saleCourierHint(courierSuggestion),
     shalomLabel,
     setShalomLabel,
     paymentMethod,
@@ -517,7 +578,15 @@ export default function RegistrarVenta() {
     paymentProof,
     setPaymentProof,
     attachProof,
-    openProductPicker: () => setPickerOpen(true),
+    openProductPicker: () => document.getElementById('sale-product-search')?.focus(),
+    productSearch: search,
+    setProductSearch: setSearch,
+    productResults: products,
+    productsFetching: productsQuery.isFetching,
+    productsSearched: submittedSearch,
+    addProduct,
+    canAddProduct: (product) => remainingSaleStock(product, lines) > 0,
+    storeCouriers,
     fleetOrigin: fleetConfig?.origin ?? null,
     shippingQuote,
     totals,
@@ -548,7 +617,7 @@ export default function RegistrarVenta() {
         }
         goNext();
       }}
-      className="mx-auto max-w-3xl pb-[calc(7rem+env(safe-area-inset-bottom))] sm:pb-4"
+      className="mx-auto max-w-3xl pb-[calc(7rem+env(safe-area-inset-bottom))] sm:pb-4 xl:max-w-6xl"
     >
       <div className="space-y-3">
         <div className="flex items-center gap-2">
@@ -589,7 +658,7 @@ export default function RegistrarVenta() {
       </div>
 
       <div className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-background/95 px-4 py-3 backdrop-blur supports-[backdrop-filter]:bg-background/90 sm:static sm:z-auto sm:mt-3 sm:rounded-md sm:border sm:border-border sm:bg-card sm:px-4 sm:py-3 sm:backdrop-blur-none">
-        <div className="mx-auto flex max-w-3xl items-center gap-3 pb-[env(safe-area-inset-bottom)]">
+        <div className="mx-auto flex max-w-3xl items-center gap-3 pb-[env(safe-area-inset-bottom)] xl:max-w-6xl">
           {/* El resumen ya muestra el desglose completo; aquí solo se repite mientras se arma la venta. */}
           {!isLastStep && totals.total > 0 ? (
             <div className="min-w-0 flex-1">
@@ -614,7 +683,7 @@ export default function RegistrarVenta() {
           {isLastStep ? (
             <Button type="submit" className="h-11 shrink-0 cursor-pointer sm:h-9" disabled={submitDisabled}>
               {creating ? <Loader2 className="animate-spin motion-reduce:animate-none" /> : <Banknote />}
-              {creating ? 'Listo…' : 'Registrar venta'}
+              {creating ? 'Registrando…' : 'Registrar venta'}
             </Button>
           ) : (
             <Button type="submit" className="h-11 shrink-0 cursor-pointer sm:h-9">
@@ -624,19 +693,6 @@ export default function RegistrarVenta() {
         </div>
       </div>
 
-      <ProductSearchPicker
-        open={pickerOpen}
-        onOpenChange={setPickerOpen}
-        search={search}
-        onSearchChange={setSearch}
-        onSubmitSearch={() => setSubmittedSearch(search.trim())}
-        products={products}
-        isFetching={productsQuery.isFetching}
-        submittedSearch={submittedSearch}
-        onSelect={addProduct}
-        canSelect={(product) => remainingSaleStock(product, lines) > 0}
-        showProfit
-      />
       </form>
       <NewSalespersonDialog
         open={salespersonCreatorOpen}

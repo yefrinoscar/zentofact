@@ -300,3 +300,78 @@ export function ProductPhoto({ url, shopSku, sku, name, size = 'md', onUnavailab
     />
   );
 }
+
+/** Una pregunta del paso: título corto y lo que se elige debajo. */
+export function Question({ title, hint, children }: { title: string; hint?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="space-y-2.5">
+      <div>
+        <h3 className="text-sm font-semibold">{title}</h3>
+        {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+/** Opción grande para elegir con un clic: ícono o logo, título, detalle y, a la derecha, un monto. */
+export function OptionCard({
+  selected,
+  onSelect,
+  icon,
+  title,
+  description,
+  aside,
+  badge,
+  disabled,
+}: {
+  selected: boolean;
+  onSelect: () => void;
+  icon: ReactNode;
+  title: string;
+  description?: ReactNode;
+  aside?: ReactNode;
+  badge?: ReactNode;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      disabled={disabled}
+      onClick={onSelect}
+      className={cn(
+        'flex w-full cursor-pointer items-center gap-3 rounded-md border bg-background p-3 text-left transition-colors hover:bg-muted/40 disabled:cursor-not-allowed disabled:opacity-50',
+        selected ? 'border-primary bg-primary/5 ring-1 ring-primary hover:bg-primary/5' : 'border-border',
+      )}
+    >
+      <span className="grid size-9 shrink-0 place-items-center overflow-hidden rounded-md bg-muted text-muted-foreground">{icon}</span>
+      <span className="min-w-0 flex-1">
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm font-medium">
+          {title}
+          {badge}
+        </span>
+        {description ? <span className="block text-xs text-muted-foreground">{description}</span> : null}
+      </span>
+      {aside ? <span className="shrink-0 text-sm font-semibold tabular-nums">{aside}</span> : null}
+      <span
+        aria-hidden="true"
+        className={cn(
+          'grid size-4 shrink-0 place-items-center rounded-full border',
+          selected ? 'border-primary bg-primary' : 'border-muted-foreground/40',
+        )}
+      >
+        {selected ? <span className="size-1.5 rounded-full bg-primary-foreground" /> : null}
+      </span>
+    </button>
+  );
+}
+
+export function SuggestedBadge() {
+  return (
+    <span className="rounded-full bg-emerald-500/12 px-1.5 py-px text-[10px] font-semibold tracking-wide text-emerald-700 uppercase ring-1 ring-emerald-500/30 dark:text-emerald-400">
+      Sugerido
+    </span>
+  );
+}

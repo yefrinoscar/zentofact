@@ -46,12 +46,16 @@ export const BOLETA_IDENTITIES = [
   { value: 'ce', label: 'CE' },
 ] as const;
 
-/** El orden es el recorrido del vendedor: quién compra, qué compra, cómo llega, cómo paga y qué se registra. */
+/**
+ * El orden es el recorrido del vendedor: qué compra, cómo llega (el courier sale
+ * de los productos y el destino), a quién se entrega (lo que pide ese courier),
+ * cómo se cobra y qué se registra.
+ */
 export const SALE_STEPS = [
-  { id: 'cliente', label: 'Cliente' },
   { id: 'productos', label: 'Productos' },
   { id: 'entrega', label: 'Entrega' },
-  { id: 'pago', label: 'Pago' },
+  { id: 'cliente', label: 'Destinatario' },
+  { id: 'pago', label: 'Cobro' },
   { id: 'resumen', label: 'Resumen' },
 ] as const;
 
@@ -74,6 +78,8 @@ export type CatalogProductForSale = {
   sellerPriceMin?: number | null;
   available?: number | null;
   listings?: Array<{ shopSku?: string | null }>;
+  /** Tipo de envío del producto (convención de envío): courier | express | null. */
+  shippingType?: string | null;
 };
 
 export type SaleLine = {
@@ -88,6 +94,7 @@ export type SaleLine = {
   unitPrice: number;
   quantity: number;
   available?: number | null;
+  shippingType?: string | null;
 };
 
 export type DropoffPlace = {
@@ -111,7 +118,11 @@ export type ManualSaleInput = {
   /** Precio de envío que escribe el vendedor para Marvisuar, Shaloom o Dinsides. `null` = no lo puso. */
   sellerShippingAmount?: number | null;
   dropoffPlace: DropoffPlace | null;
+  /** Calle y número. El buscador de dirección solo da el distrito; Dinsides necesita la dirección exacta. */
+  shippingStreet?: string;
   shippingNote?: string;
+  /** Con Dinsides: el motorizado cobra el total al entregar (contra entrega). */
+  collectOnDelivery?: boolean;
   /** Datos de la etiqueta de agencia. Obligatorio con Shaloom. */
   shalomLabel?: ShalomLabel | null;
   paymentMethod: PaymentMethod;
@@ -294,10 +305,47 @@ export function saleLinesTotal(lines: SaleLine[]) {
   return lines.reduce((sum, line) => sum + line.unitPrice * line.quantity, 0);
 }
 
-function validateCustomer(input: ManualSaleInput) {
+export const DINSIDES_STREET_MIN_CHARS = 10;
+
+/** El envío va por Dinsides: pide nombre, celular y dirección exacta, y puede cobrar al entregar. */
+export function isDinsidesSale(input: Pick<ManualSaleInput, 'delivery' | 'shippingCarrier'>) {
+  return input.delivery === 'envio' && input.shippingCarrier === 'dinsides';
+}
+
+/** Dinsides cobra el total al entregar. */
+export function collectsOnDelivery(input: Pick<ManualSaleInput, 'delivery' | 'shippingCarrier' | 'collectOnDelivery'>) {
+  return isDinsidesSale(input) && input.collectOnDelivery !== false;
+}
+
+/** Calle y número con al menos 10 letras o números («Jr. Ica 330» no pasa en Dinsides). */
+export function streetLongEnough(value?: string | null) {
+  return String(value || '').replace(/[^\p{L}\p{N}]/gu, '').length >= DINSIDES_STREET_MIN_CHARS;
+}
+
+/** Qué campos del destinatario son obligatorios según el reparto. */
+export function recipientRequirements(input: Pick<ManualSaleInput, 'delivery' | 'shippingCarrier'>) {
+  const envio = input.delivery === 'envio';
+  const carrier = envio ? input.shippingCarrier : '';
+  const dinsides = carrier === 'dinsides';
+  return { name: dinsides, phone: dinsides, street: dinsides, showStreet: envio && carrier !== SHALOM_CARRIER };
+}
+
+function validateSeller(input: ManualSaleInput) {
   if (!String(input.salespersonId || '').trim()) return 'Elige la vendedora.';
+  return null;
+}
+
+function validateCustomer(input: ManualSaleInput) {
+  const required = recipientRequirements(input);
   const phone = customerPhoneDigits(input.customerPhone);
+  if (required.name && !String(input.customerName || '').trim()) return 'Escribe el nombre de quien recibe.';
+  if (required.phone && !phone) return 'Escribe el celular de quien recibe.';
   if (phone && phone.length < MIN_CUSTOMER_PHONE_DIGITS) return PHONE_INVALID_MESSAGE;
+  if (isDinsidesSale(input) && !/^9\d{8}$/.test(phone)) return 'Dinsides necesita un celular de 9 dígitos que empiece con 9.';
+  if (required.street && !String(input.shippingStreet || '').trim()) return 'Escribe la calle y el número.';
+  if (isDinsidesSale(input) && !streetLongEnough(input.shippingStreet)) {
+    return 'Completa la dirección: Dinsides pide calle y número (al menos 10 letras o números).';
+  }
   return null;
 }
 
@@ -361,6 +409,8 @@ function validateDelivery(input: ManualSaleInput, fleetConfig?: Parameters<typeo
 }
 
 function validatePayment(input: ManualSaleInput) {
+  if (collectsOnDelivery(input)) return null;
+  if (isDinsidesSale(input) && input.paymentMethod === 'despues') return 'Elige cómo pagó, o vuelve a «Cobrar al entregar».';
   if (input.paymentMethod === 'efectivo' && !String(input.receivedBy || '').trim()) {
     return 'Escribe el nombre de quien recibió el efectivo.';
   }
@@ -371,9 +421,10 @@ export function validateManualSale(input: ManualSaleInput, fleetConfig?: Paramet
   if (!input.channelAccountId) {
     return 'Todavía no hay un canal de venta manual habilitado.';
   }
-  return validateCustomer(input)
+  return validateSeller(input)
     ?? validateSaleLines(input)
     ?? validateDelivery(input, fleetConfig)
+    ?? validateCustomer(input)
     ?? validateDocumentRequest(input)
     ?? validatePayment(input);
 }
@@ -385,7 +436,7 @@ export function validateSaleStep(
   fleetConfig?: Parameters<typeof quoteOwnFleetShipping>[1],
 ) {
   if (step === 'cliente') return validateCustomer(input) ?? validateDocumentRequest(input);
-  if (step === 'productos') return validateSaleLines(input);
+  if (step === 'productos') return validateSeller(input) ?? validateSaleLines(input);
   if (step === 'entrega') return validateDelivery(input, fleetConfig);
   if (step === 'pago') return validatePayment(input);
   return validateManualSale(input, fleetConfig);
@@ -407,7 +458,9 @@ export function buildManualSaleOrderPayload(input: ManualSaleInput, fleetConfig?
   const error = validateManualSale(input, fleetConfig);
   if (error) throw new Error(error);
 
-  const paidNow = input.paymentMethod !== 'despues';
+  const collect = collectsOnDelivery(input);
+  const paidNow = !collect && input.paymentMethod !== 'despues';
+  const street = input.delivery === 'envio' ? String(input.shippingStreet || '').trim() : '';
   const orderNumber = input.orderNumber || generateManualOrderNumber(
     input.orderedAt ? new Date(input.orderedAt) : new Date(),
   );
@@ -445,7 +498,12 @@ export function buildManualSaleOrderPayload(input: ManualSaleInput, fleetConfig?
     shipping: {
       type: input.delivery,
       carrier: input.delivery === 'envio' ? input.shippingCarrier : undefined,
-      address: input.delivery === 'envio' ? input.dropoffPlace?.label || '' : ownFleetOriginAddress(fleetConfig),
+      address: input.delivery === 'envio'
+        ? [street, input.dropoffPlace?.label || ''].filter(Boolean).join(', ')
+        : ownFleetOriginAddress(fleetConfig),
+      street: street || undefined,
+      recipient: input.delivery === 'envio' ? String(input.customerName || '').trim() || undefined : undefined,
+      phone: input.delivery === 'envio' ? customerPhoneDigits(input.customerPhone) || undefined : undefined,
       district: input.delivery === 'envio' ? shippingDistrict : '',
       province: input.delivery === 'envio' ? shippingProvince : '',
       department: input.delivery === 'envio' ? shippingDepartment : '',
@@ -467,12 +525,13 @@ export function buildManualSaleOrderPayload(input: ManualSaleInput, fleetConfig?
       delivery: input.delivery,
       deliveryDate,
       shippingCarrier: input.delivery === 'envio' ? input.shippingCarrier : '',
-      paymentMethod: input.paymentMethod,
-      receivedBy: input.paymentMethod === 'efectivo' ? String(input.receivedBy || '').trim() : '',
-      paidTo: needsDigitalPayment(input.paymentMethod)
+      paymentMethod: collect ? 'despues' : input.paymentMethod,
+      collectOnDelivery: collect ? { carrier: 'dinsides', amount: totals.total } : undefined,
+      receivedBy: !collect && input.paymentMethod === 'efectivo' ? String(input.receivedBy || '').trim() : '',
+      paidTo: !collect && needsDigitalPayment(input.paymentMethod)
         ? (input.paidTo === 'vendedor' ? 'vendedor' : 'empresa')
         : '',
-      paymentProof: input.paymentProof || null,
+      paymentProof: collect ? null : input.paymentProof || null,
       catalog: 'real',
     },
     orderedAt: input.orderedAt || new Date().toISOString(),

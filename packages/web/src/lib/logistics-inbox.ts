@@ -1,3 +1,4 @@
+import { isManualDinsidesDelivery } from './dinsides.ts';
 import type { CourierSuggestion } from './product-shipping';
 
 export type LogisticsStage = 'pending' | 'ready' | 'shipped';
@@ -356,7 +357,7 @@ export function canMarkLogisticsReady(order: LogisticsOrderLike) {  const channe
 }
 
 export function canMarkLogisticsDelivered(order: LogisticsOrderLike) {
-  if (String(order.channelCode || '') !== 'manual') return false;
+  if (String(order.channelCode || '') !== 'manual' || isManualDinsidesDelivery(order)) return false;
   const status = String(order.fulfillmentStatus || '');
   return status === 'pending' || status === 'preparing' || status === 'ready_to_ship';
 }

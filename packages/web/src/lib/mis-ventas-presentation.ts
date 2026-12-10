@@ -1,8 +1,10 @@
 import { needsDigitalPayment, paymentRecipientLabel } from './registrar-venta.ts';
 import { paymentProofPreview } from './payment-proof.ts';
+import { isCollectOnDelivery } from './store-channel.ts';
 
 const PAYMENT_METHOD_LABELS: Record<string, string> = {
   despues: 'Después',
+  contra_entrega: 'Contra entrega',
   efectivo: 'Efectivo',
   yape_plin: 'Yape / Plin',
   transferencia: 'Transferencia',
@@ -67,6 +69,7 @@ export type SalespersonSale = {
   commission?: number | null;
   metadata?: {
     paymentMethod?: string | null;
+    collectOnDelivery?: { carrier?: string | null; amount?: number | null } | null;
     receivedBy?: string | null;
     paidTo?: string | null;
     paymentProof?: {
@@ -341,7 +344,7 @@ export function saleListRow(order: SalespersonSale, commissionPercent = 0) {
     extraCount: product.extraCount,
     total,
     commission: order.commission ?? estimateCommission(total, commissionPercent),
-    payment: paymentMethodLabel(method),
+    payment: paymentMethodLabel(isCollectOnDelivery(order.metadata?.collectOnDelivery) ? 'contra_entrega' : method),
     paymentMethod: method,
     receivedBy: String(order.metadata?.receivedBy || '').trim(),
     paidTo: paymentRecipientLabel(order.metadata?.paidTo),

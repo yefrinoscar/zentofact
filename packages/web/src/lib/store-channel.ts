@@ -19,7 +19,7 @@ export type StoreOrderLike = {
   companyName?: string | null;
   externalOrderNumber?: string | null;
   storeBrand?: string | null;
-  metadata?: { paymentMethod?: unknown; paymentProvider?: unknown } | null;
+  metadata?: { paymentMethod?: unknown; paymentProvider?: unknown; collectOnDelivery?: unknown } | null;
 };
 
 const LIMBO_WORD = /\blimbo\b/i;
@@ -70,12 +70,20 @@ export function paymentMethodFromProvider(provider?: unknown): string | null {
   return null;
 }
 
+/** `metadata.collectOnDelivery` de una venta registrada: el courier cobra al entregar. */
+export function isCollectOnDelivery(value: unknown) {
+  const collect = value as { carrier?: unknown; amount?: unknown } | null | undefined;
+  return Boolean(collect && typeof collect === 'object' && collect.carrier && Number(collect.amount) > 0);
+}
+
 /**
  * Método de pago a mostrar: el registrado en el pedido; si no hay, el que se
  * deduce del proveedor de pago; y para limbo.pe, que cobra con tarjeta, `tarjeta`.
  * Mercado Pago (`pp_mercadopago`) admite tarjeta y Yape, así que no decide solo.
  */
 export function resolvedPaymentMethod(order: StoreOrderLike): string | null {
+  // Venta registrada con «Cobrar al entregar»: queda pendiente, pero el cobro lo hace el courier.
+  if (isCollectOnDelivery(order.metadata?.collectOnDelivery)) return 'contra_entrega';
   const recorded = String(order.metadata?.paymentMethod || '').trim();
   if (recorded) return recorded;
   const fromProvider = paymentMethodFromProvider(order.metadata?.paymentProvider);

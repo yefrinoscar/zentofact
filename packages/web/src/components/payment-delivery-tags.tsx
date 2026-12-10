@@ -15,6 +15,7 @@ const PAYMENT_MARKS: Record<string, Mark[]> = {
   tarjeta: [{ kind: 'icon', icon: CreditCard, tone: 'bg-slate-800 text-white' }],
   efectivo: [{ kind: 'icon', icon: Banknote, tone: 'bg-emerald-600 text-white' }],
   transferencia: [{ kind: 'icon', icon: ArrowLeftRight, tone: 'bg-sky-600 text-white' }],
+  contra_entrega: [{ kind: 'icon', icon: Banknote, tone: 'bg-amber-500 text-white' }],
 };
 
 function deliveryMark(label: string): Mark {
