@@ -1,4 +1,3 @@
-import { displayOrderDate } from '../../components/OrderDateDialog';
 import { ClipboardCheck, Package, Pencil, Truck, User, Wallet, type LucideIcon } from 'lucide-react';
 import { collectsOnDelivery, saleLineProfit, saleProfit, type SaleStepId } from '../../lib/registrar-venta';
 import { CourierTag } from './steps';
@@ -92,9 +91,6 @@ export function ResumenStep({
   const profit = saleProfit(view.lines);
   const [cliente, entrega, pago] = groups;
   const salespersonName = view.salespeople.find((salesperson) => salesperson.id === view.salespersonId)?.name;
-  const customerRows = view.showSalespersonSelector && salespersonName
-    ? [{ label: 'Vendedora', value: salespersonName }, ...cliente.rows]
-    : cliente.rows;
 
   return (
     <StepPanel title="¿Todo bien?" hint="Revisa antes de registrar." icon={ClipboardCheck}>
@@ -117,6 +113,11 @@ export function ResumenStep({
         ) : null}
         <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start">
           <div className="space-y-6">
+            {view.showSalespersonSelector ? (
+              <Section title="Vendedor" icon={User} step="vendedor" view={view}>
+                <p className="text-sm">{salespersonName || 'Sin asignar'}</p>
+              </Section>
+            ) : null}
             <Section
               title={view.lines.length === 1 ? 'Productos · 1' : `Productos · ${view.lines.length}`}
               icon={Package}
@@ -161,7 +162,7 @@ export function ResumenStep({
               </Section>
 
               <Section title={cliente.title} icon={User} step="cliente" view={view}>
-                <Rows rows={view.isAdmin ? [{ label: 'Fecha de registro', value: displayOrderDate(view.orderDate) }, ...customerRows] : customerRows} />
+                <Rows rows={cliente.rows} />
               </Section>
 
               <Section title={pago.title} icon={Wallet} step="pago" view={view}>
