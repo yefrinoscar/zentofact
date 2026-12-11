@@ -13,6 +13,7 @@ import { providerFetch } from './provider-request.js';
 import { ripleyApiUrl } from './ripley-api-url.js';
 import { STORE_BRAND_SQL, isStoreBrandCode } from './store-brand.js';
 import { suggestStoreCourier } from './shipping-courier.js';
+import { DINSIDES_CARRIER, hasOpenShipment } from './dinsides/shipment.js';
 
 const STAGES = new Set(['pending', 'ready', 'shipped']);
 const CHANNELS = new Set(['falabella', 'ripley', 'mercado_libre', 'manual']);
@@ -1190,7 +1191,7 @@ export async function markLogisticsOrderDelivered(input = {}, dependencies = {})
   const db = dependencies.db || core.pool;
   const result = await db.query(
     `select o.id, o.company_id, o.external_order_id, o.external_order_number,
-            o.fulfillment_status, o.ordered_at,
+            o.fulfillment_status, o.ordered_at, o.shipping, o.metadata,
             ch.code as channel_code
      from orders o
      join order_channel_accounts a on a.id = o.channel_account_id
@@ -1202,6 +1203,9 @@ export async function markLogisticsOrderDelivered(input = {}, dependencies = {})
   if (!row) throw new Error('Pedido no encontrado.');
   if (row.channel_code !== 'manual') {
     throw new Error('Solo los pedidos propios se marcan como entregados aquí.');
+  }
+  if (hasOpenShipment(row) || (row.shipping?.type === 'envio' && row.shipping.carrier === DINSIDES_CARRIER)) {
+    throw new Error('Dinsides confirma la entrega de este pedido.');
   }
   const status = String(row.fulfillment_status || '');
   if (status === 'delivered' || status === 'shipped') {

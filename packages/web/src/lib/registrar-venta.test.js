@@ -502,11 +502,11 @@ test('regresión: el modal de productos muestra stock aunque sea cero', () => {
   assert.notEqual(formatProductStock({ id: 1, mainSku: 'A', name: 'X', available: 3 }), '');
 });
 
-test('el stepper recorre cliente, productos, entrega, pago y resumen', () => {
+test('el stepper recorre productos, entrega, destinatario, cobro y resumen', () => {
   assert.deepEqual(SALE_STEPS.map((step) => step.id), [
-    'cliente',
     'productos',
     'entrega',
+    'cliente',
     'pago',
     'resumen',
   ]);
@@ -639,4 +639,31 @@ test('otros repartos no piden ni guardan etiqueta Shalom', () => {
   const sale = validSale({ shippingCarrier: 'marvisuar', shalomLabel: null });
   assert.equal(validateManualSale(sale), null);
   assert.equal(buildManualSaleOrderPayload(sale).shipping.shalom, undefined);
+});
+
+test('Dinsides pide nombre, celular que empiece con 9 y calle y número de 10 letras o números', () => {
+  const dinsides = (overrides = {}) => validSale({ shippingCarrier: 'dinsides', shippingStreet: 'Av. Larco 345, Dpto 402', ...overrides });
+  assert.equal(validateSaleStep('cliente', dinsides()), null);
+  assert.match(validateSaleStep('cliente', dinsides({ customerName: ' ' })), /nombre/);
+  assert.match(validateSaleStep('cliente', dinsides({ customerPhone: '' })), /celular/);
+  assert.match(validateSaleStep('cliente', dinsides({ customerPhone: '014445555' })), /empiece con 9/);
+  assert.match(validateSaleStep('cliente', dinsides({ shippingStreet: '' })), /calle/);
+  assert.match(validateSaleStep('cliente', dinsides({ shippingStreet: 'Jr. Ica 330' })), /10 letras/);
+  assert.equal(validateSaleStep('cliente', validSale({ shippingCarrier: 'nosotros', customerName: '', customerPhone: '' })), null, 'Express sigue igual');
+});
+
+test('Dinsides cobra al entregar por defecto; «Ya pagó» exige un método', () => {
+  const sale = validSale({ shippingCarrier: 'dinsides', shippingStreet: 'Av. Larco 345, Dpto 402', sellerShippingAmount: 10, paymentMethod: 'yape_plin', paidTo: 'empresa' });
+  const payload = buildManualSaleOrderPayload(sale);
+  assert.equal(payload.paymentStatus, 'pending');
+  assert.deepEqual(payload.metadata.collectOnDelivery, { carrier: 'dinsides', amount: 260 });
+  assert.equal(payload.metadata.paymentMethod, 'despues');
+  assert.equal(payload.metadata.paidTo, '');
+  assert.equal(payload.shipping.address, 'Av. Larco 345, Dpto 402, Av. Primavera 123, Surco');
+  assert.equal(payload.shipping.recipient, 'Ana');
+  assert.equal(payload.shipping.phone, '999111222');
+  const paid = buildManualSaleOrderPayload({ ...sale, collectOnDelivery: false });
+  assert.equal(paid.paymentStatus, 'paid');
+  assert.equal(paid.metadata.collectOnDelivery, undefined);
+  assert.match(validateSaleStep('pago', { ...sale, collectOnDelivery: false, paymentMethod: 'despues' }), /cómo pagó/);
 });

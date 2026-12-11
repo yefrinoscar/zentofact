@@ -136,6 +136,16 @@ function parseLocation(location) {
   return { lat, lng };
 }
 
+/** Coordenadas numéricas (venta registrada: `shipping.lat/lng`), solo dentro de Perú. */
+function numericPoint(latValue, lngValue) {
+  if (latValue == null || lngValue == null || latValue === '' || lngValue === '') return null;
+  const lat = Number(latValue);
+  const lng = Number(lngValue);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (lat < -18.4 || lat > -0.04 || lng < -81.4 || lng > -68.6) return null;
+  return { lat, lng };
+}
+
 /** Datos de entrega del pedido tal como Dinsides los necesita. */
 export function deliveryDetails(order = {}) {
   const shipping = order.shipping || {};
@@ -148,7 +158,7 @@ export function deliveryDetails(order = {}) {
     region: clip(shipping.region, 120),
     zone: shipping.zone || null,
     reference: clip(shipping.reference, 200),
-    point: parseLocation(shipping.location),
+    point: parseLocation(shipping.location) || numericPoint(shipping.lat, shipping.lng),
   };
 }
 
@@ -159,6 +169,14 @@ export function shipmentState(order = {}) {
   return meta;
 }
 
+export const DINSIDES_ORDER_LOCK = 'dinsides-order';
+const MANUAL_CREATION_DELAY_MS = 10 * 60_000;
+
+export function manualDinsidesSchedule(shipping, current, now = Date.now()) {
+  if (shipping.type !== 'envio' || shipping.carrier !== DINSIDES_CARRIER) return null;
+  return current || { programadoPara: new Date(now + MANUAL_CREATION_DELAY_MS).toISOString() };
+}
+
 export function hasOpenShipment(order = {}) {
   const state = shipmentState(order);
   return Boolean(state && state.estado !== 'anulado');
@@ -167,7 +185,7 @@ export function hasOpenShipment(order = {}) {
 /** Por qué no se puede crear el envío, o null si se puede. */
 export function creationBlocker(order = {}) {
   const channel = String(order.channel_code ?? order.channelCode ?? '');
-  if (channel !== 'external') return 'Solo los pedidos de la tienda web se envían por Dinsides desde aquí.';
+  if (channel !== 'external' && channel !== 'manual') return 'Solo los pedidos de la tienda web y las ventas registradas se envían por Dinsides desde aquí.';
   const status = String(order.order_status ?? order.orderStatus ?? '');
   const fulfillment = String(order.fulfillment_status ?? order.fulfillmentStatus ?? '');
   if (status === 'cancelled' || fulfillment === 'cancelled') return 'El pedido está cancelado.';
@@ -230,13 +248,28 @@ export function buildShipmentBody({ order, items = [], account, options = {}, di
     servicio: 'entrega',
     tamano,
     contenido: contentSummary(items, order.shipping?.description),
-    cobro: { monto: 0, metodo: 'no_cobrar' },
+    cobro: shipmentCollection(order),
     fecha_envio: fecha,
     recojo: { direccion: account.pickupAlias, turno },
   };
   const observaciones = clip(options.observaciones ?? details.reference, 200);
   if (observaciones) body.observaciones = observaciones;
   return { body, missing, district, inputDistrict: details.district };
+}
+
+/**
+ * Cobro del envío: la tienda web ya cobró con tarjeta (`no_cobrar`). Una venta
+ * registrada con «Cobrar al entregar» guarda el monto en
+ * `metadata.collectOnDelivery` y Dinsides lo cobra en efectivo.
+ */
+export function shipmentCollection(order = {}) {
+  if (order.payment_status === 'paid') return { monto: 0, metodo: 'no_cobrar' };
+  const collect = order.metadata?.collectOnDelivery;
+  const amount = Math.round(Number(collect?.amount) * 100) / 100;
+  if (collect?.carrier === DINSIDES_CARRIER && Number.isFinite(amount) && amount > 0) {
+    return { monto: amount, metodo: 'efectivo' };
+  }
+  return { monto: 0, metodo: 'no_cobrar' };
 }
 
 /** Idempotency-Key estable por pedido e intento: reintentar un corte repite la misma alta. */

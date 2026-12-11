@@ -65,6 +65,7 @@ import {
   type StatusTone,
   type TimelineGroup,
 } from '../components/order-detail/OrderDetailParts';
+import { dinsidesScheduledAt, hasActiveDinsidesShipment } from '../lib/dinsides';
 import { DinsidesLinkSection, DinsidesTrackingSection } from '../components/order-detail/DinsidesTrackingSection';
 import { dinsidesShipmentOf, type DinsidesLinkResult } from '../lib/dinsides';
 import { BuyerConversation } from '../components/buyer-messages/BuyerConversation';
@@ -74,7 +75,7 @@ import { resolvedPaymentMethod } from '../lib/store-channel';
 import api from '../lib/api';
 import { cn } from '../lib/cn';
 import { usePermissions } from '../hooks/usePermissions';
-import { SHIPPING_CARRIERS } from '../lib/shipping-carrier';
+import { SHIPPING_CARRIERS, isSellerPricedShipping, shippingCarrierLabel } from '../lib/shipping-carrier';
 import { saveBase64File } from '../lib/download-file';
 import { canCancelManualOrder } from '../lib/manual-order-cancellation';
 import {
@@ -349,6 +350,7 @@ const PAYMENT_LABELS: Record<string, string> = {
 
 const PAYMENT_METHOD_LABELS: Record<string, string> = {
   despues: 'Después',
+  contra_entrega: 'Contra entrega',
   efectivo: 'Efectivo',
   yape_plin: 'Yape / Plin',
   transferencia: 'Transferencia',
@@ -789,6 +791,9 @@ function hasShippingDetails(order: ManagedOrder) {
 }
 
 function shippingZoneLabel(shipping?: ManagedOrder['shipping']) {
+  // Marvisuar, Shaloom o Dinsides: el precio lo puso el vendedor; se nombra el courier, no «Envío propio».
+  const carrier = String((shipping as { carrier?: string | null } | undefined)?.carrier || '');
+  if (isSellerPricedShipping(carrier)) return `Envío ${shippingCarrierLabel(carrier)}`;
   return [
     shipping?.priceZone ? `Zona ${shipping.priceZone}` : 'Envío propio',
     shipping?.zoneLabel,
@@ -1297,7 +1302,8 @@ export default function PedidosMulticanal() {
 
   const canEditSale = (order: ManagedOrder) => isAdmin && order.channelCode === 'manual'
     && order.orderStatus !== 'cancelled'
-    && !['cancelled', 'returned'].includes(order.fulfillmentStatus);
+    && !['cancelled', 'returned'].includes(order.fulfillmentStatus)
+    && !hasActiveDinsidesShipment(order);
 
   const markDetailSaved = () => {
     setDetailSaved(true);
@@ -1318,12 +1324,22 @@ export default function PedidosMulticanal() {
   };
 
   /** Recarga desde el servidor solo cuando no queda ninguna edición en vuelo. */
-  const refreshDetailWhenIdle = async (orderId: number) => {
+  const refreshDetailWhenIdle = useCallback(async (orderId: number) => {
     if (pendingSaves.current > 0) return;
     const fresh = await api.getManagedOrder(orderId);
     if (pendingSaves.current > 0 || latestDetail.current?.id !== orderId) return;
     setDetailNow(fresh);
-  };
+  }, []);
+
+  const trackedDinsidesId = detailOpen && detail && (dinsidesScheduledAt(detail) || hasActiveDinsidesShipment(detail))
+    ? detail.id : null;
+  useEffect(() => {
+    if (trackedDinsidesId == null) return;
+    const timer = window.setInterval(() => {
+      void refreshDetailWhenIdle(trackedDinsidesId).catch(() => {});
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [trackedDinsidesId, refreshDetailWhenIdle]);
 
   const runOptimistic = (field: string, optimistic: OrderDetail, request: () => Promise<unknown>) => {
     const orderId = optimistic.id;
@@ -2173,6 +2189,14 @@ export default function PedidosMulticanal() {
                               saving={detailSaving.includes('address')}
                               onSave={(value) => void saveSaleField('address', { address: value })}
                             />
+                            {draft.carrier === 'dinsides' && <InlineTextProperty
+                              icon={<MapPin />}
+                              label="Distrito"
+                              value={draft.district || ''}
+                              placeholder="Sin distrito"
+                              saving={detailSaving.includes('district')}
+                              onSave={(value) => void saveSaleField('district', { district: value })}
+                            />}
                             <InlineTextProperty
                               icon={<StickyNote />}
                               label="Referencia"
@@ -2607,6 +2631,7 @@ function manualEditDraftFromOrder(order: OrderDetail): ManualOrderEditDraft {
     deliveryType: shipping.type === 'envio' ? 'envio' : 'recojo',
     carrier: String(shipping.carrier || order.metadata?.shippingCarrier || ''),
     address: String(shipping.address || ''),
+    district: String(shipping.district || ''),
     reference: String(shipping.reference || ''),
     deliveryDate: String(order.metadata?.deliveryDate || '').slice(0, 10),
     lines: order.items.map((item) => ({

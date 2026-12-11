@@ -337,6 +337,7 @@ function fakeDb({
   account = accountDbRow(),
   orders = [],
   locked = true,
+  activeAccounts,
   items = [{ description: 'Polo negro M', quantity: '2.0000', shipping_type: 'courier' }],
 } = {}) {
   const queries = [];
@@ -350,6 +351,7 @@ function fakeDb({
       if (/from order_items/.test(sql)) return { rows: items };
       if (/from dinsides_accounts where company_id/.test(sql)) return { rows: account ? [account] : [] };
       if (/from dinsides_accounts where active and mode='live'/.test(sql)) return { rows: account ? [account] : [] };
+      if (/from dinsides_accounts where active order by/.test(sql)) return { rows: activeAccounts ?? (account ? [account] : []) };
       if (/metadata->'dinsides'->>'codigo' = any/.test(sql)) return { rows: orders };
       return { rows: [], rowCount: 1 };
     },
@@ -493,7 +495,7 @@ function metadataUpdate(db) {
 }
 
 function stateUpdates(db) {
-  return db.queries.filter((entry) => /jsonb_set\(\s*metadata, '\{dinsides\}'/.test(entry.sql));
+  return db.queries.filter((entry) => /jsonb_set\(\s*(?:o\.)?metadata, '\{dinsides\}'/.test(entry.sql));
 }
 
 test('línea de tiempo: al crear empieza de cero con fuente zentofact aunque hubo un envío anulado', async () => {
@@ -524,7 +526,7 @@ test('línea de tiempo: la sincronización anexa cada cambio con fuente dinsides
   const { createClient } = fakeClient({ listarEnvios: async () => ({ datos: [{ codigo: 'AAA111', estado: 'en_ruta' }], siguiente_cursor: null }) });
   await syncDinsidesStatuses({ db, createClient, env: ENV, now: () => NOW, markStep: async () => ({}) });
   const [update] = stateUpdates(db);
-  assert.match(update.sql, /coalesce\(metadata->'dinsides'->'estados', '\[\]'::jsonb\) \|\| \$3::jsonb/);
+  assert.match(update.sql, /coalesce\(o\.metadata->'dinsides'->'estados', '\[\]'::jsonb\) \|\| \$3::jsonb/);
   assert.deepEqual(JSON.parse(update.params[1]), { estado: 'en_ruta', estadoEn: NOW_ISO });
   assert.deepEqual(JSON.parse(update.params[2]), [{ estado: 'en_ruta', en: NOW_ISO, fuente: 'dinsides' }]);
   const event = db.queries.find((entry) => /insert into order_events/.test(entry.sql) && entry.params[1] === 'order.dinsides_state');
@@ -805,4 +807,135 @@ test('configuración automática: DINSIDES_API_KEY + DINSIDES_COMPANY conectan l
   const again = await bootstrapDinsidesFromEnv(db([{ id: 1 }], { key_hint: keyHint(TEST_KEY), active: true }), env, { save });
   assert.deepEqual(again, { companyId: 1, unchanged: true });
   assert.equal(saved.length, 1);
+});
+
+test('asociar en venta registrada sin empresa: usa la única cuenta activa, guarda el estado y no toca el despacho', async () => {
+  const order = storeOrder({ company_id: null, channel_code: 'manual', external_order_number: '2612095311', fulfillment_status: 'delivered', account_settings: {} });
+  const db = fakeDb({ account: accountDbRow({ mode: 'live' }), order });
+  const { createClient } = fakeClient({ consultarEnvio: async () => remoteShipment() });
+  const steps = [];
+  const result = await linkDinsidesShipment(
+    { orderId: 77, codigo: 'E0FVXW', actor: 'operador@limbo.pe' },
+    { db, createClient, env: ENV, now: () => NOW, markStep: async (input) => { steps.push(input); return {}; } },
+  );
+  assert.deepEqual(steps, [], 'la venta manual no avanza con el despacho de la tienda');
+  assert.equal(result.advanced, 0);
+  assert.equal(result.advanceError, undefined);
+  const saved = JSON.parse(metadataUpdate(db).params[1]);
+  assert.equal(saved.estado, 'entregado');
+  assert.equal(saved.empresaId, 3, 'guarda la empresa de la cuenta para sincronizar');
+  await assert.rejects(
+    linkDinsidesShipment({ orderId: 77, codigo: 'E0FVXW' }, { db: fakeDb({ order, activeAccounts: [accountDbRow(), accountDbRow({ company_id: 4 })] }), createClient, env: ENV }),
+    (error) => error.status === 409 && /varias cuentas/.test(error.message),
+  );
+  await assert.rejects(
+    linkDinsidesShipment({ orderId: 77, codigo: 'E0FVXW' }, { db: fakeDb({ order: storeOrder({ channel_code: 'falabella' }) }), createClient, env: ENV }),
+    (error) => error.status === 409 && /ventas registradas/.test(error.message),
+  );
+});
+
+test('sincronizar: una venta registrada guarda el estado de Dinsides sin avanzar el despacho', async () => {
+  const orders = [{ id: 5, channel_code: 'manual', fulfillment_status: 'pending', metadata: { dinsides: { codigo: 'CCC333', estado: 'registrado', empresaId: 3 } } }];
+  const db = fakeDb({ account: accountDbRow({ mode: 'live' }), orders });
+  const { createClient } = fakeClient({
+    listarEnvios: async () => ({ datos: [{ codigo: 'CCC333', estado: 'entregado' }], siguiente_cursor: null }),
+    consultarEnvio: async () => ({ linea_de_tiempo: [] }),
+  });
+  const steps = [];
+  const summary = await syncDinsidesStatuses({ db, createClient, env: ENV, now: () => NOW, markStep: async (input) => { steps.push(input); } });
+  assert.deepEqual(summary, { accounts: 1, updated: 1, advanced: 0, errors: 0 });
+  assert.deepEqual(steps, []);
+  assert.deepEqual(JSON.parse(stateUpdates(db)[0].params[1]), { estado: 'entregado', estadoEn: NOW_ISO });
+  const sync = db.queries.find((entry) => /metadata->'dinsides'->>'codigo' = any/.test(entry.sql));
+  assert.match(sync.sql, /coalesce\(o\.company_id, \(o\.metadata->'dinsides'->>'empresaId'\)::int\)=\$1/);
+});
+
+function manualSale(overrides = {}) {
+  return storeOrder({
+    company_id: null,
+    channel_code: 'manual',
+    external_order_number: '2612105511',
+    fulfillment_status: 'ready_to_ship',
+    customer: { name: 'Carla Gómez', phone: '987654321' },
+    shipping: {
+      type: 'envio',
+      carrier: 'dinsides',
+      address: 'Av. Larco 345, Dpto 402, Miraflores, Lima',
+      district: 'Miraflores',
+      recipient: 'Carla Gómez',
+      phone: '987654321',
+      lat: -12.12,
+      lng: -77.03,
+    },
+    metadata: { collectOnDelivery: { carrier: 'dinsides', amount: 89.9 } },
+    account_settings: {},
+    ...overrides,
+  });
+}
+
+test('venta registrada: crea el envío con cobro contra entrega, sin convención de tienda ni pasos de despacho', async () => {
+  const db = fakeDb({ order: manualSale() });
+  const { createClient, calls } = fakeClient();
+  const steps = [];
+  const result = await createDinsidesShipment(
+    { orderId: 77, actor: 'vendedora@limbo.pe' },
+    { db, createClient, env: ENV, now: () => new Date('2026-12-05T15:00:00Z'), markStep: async (input) => { steps.push(input); return {}; } },
+  );
+  const [crear] = calls;
+  assert.deepEqual(crear.body.cobro, { monto: 89.9, metodo: 'efectivo' });
+  assert.equal(crear.body.referencia_externa, '2612105511');
+  assert.equal(crear.body.destinatario.telefono, '987654321');
+  assert.equal(crear.body.direccion.distrito, 'Miraflores');
+  assert.deepEqual([crear.body.direccion.lat, crear.body.direccion.lng], [-12.12, -77.03]);
+  assert.deepEqual(steps, [], 'la venta ya nace lista para enviar');
+  assert.equal(result.shipment.empresaId, 3, 'usa la única cuenta activa');
+  assert.deepEqual(result.shipment.cobro, { monto: 89.9, metodo: 'efectivo' });
+});
+
+test('venta registrada: ya pagada no cobra; otro reparto o sin efectivo en la cuenta se rechaza', async () => {
+  const paid = fakeClient();
+  await createDinsidesShipment({ orderId: 77 }, { db: fakeDb({ order: manualSale({ metadata: {} }) }), createClient: paid.createClient, env: ENV, markStep: async () => ({}) });
+  assert.deepEqual(paid.calls[0].body.cobro, { monto: 0, metodo: 'no_cobrar' });
+  await assert.rejects(
+    createDinsidesShipment({ orderId: 77 }, { db: fakeDb({ order: manualSale({ shipping: { ...manualSale().shipping, carrier: 'shaloom' } }) }), createClient: fakeClient().createClient, env: ENV }),
+    (error) => error.status === 409 && /no sale con Dinsides/.test(error.message),
+  );
+  const sinEfectivo = accountDbRow({ cuenta: cuentaLimbo({ metodos_pago: [{ codigo: 'no_cobrar' }] }) });
+  await assert.rejects(
+    createDinsidesShipment({ orderId: 77 }, { db: fakeDb({ order: manualSale(), account: sinEfectivo }), createClient: fakeClient().createClient, env: ENV }),
+    (error) => error.code === 'COBRO_NO_DISPONIBLE' || /contra entrega/.test(error.message),
+  );
+});
+
+test('venta programada: bloquea el alta manual hasta el fin de los diez minutos', async () => {
+  const sale = manualSale();
+  const due = new Date(NOW.getTime() + 10 * 60_000);
+  sale.metadata.dinsidesAuto = { programadoPara: due.toISOString() };
+  const { createClient, calls } = fakeClient();
+  const db = fakeDb({ order: sale });
+  await assert.rejects(
+    createDinsidesShipment({ orderId: 77 }, { db, createClient, env: ENV, now: () => new Date(due.getTime() - 1) }),
+    (error) => error.status === 409 && /10 minutos/.test(error.message),
+  );
+  assert.equal(calls.length, 0);
+  await createDinsidesShipment({ orderId: 77 }, { db, createClient, env: ENV, now: () => due });
+  assert.equal(calls.length, 1);
+});
+
+test('venta contra entrega: solo una entrega con efectivo activa el registro de pago', async () => {
+  for (const [estado, metodo, shouldPay] of [
+    ['entregado', 'efectivo', true],
+    ['en_ruta', 'efectivo', false],
+    ['rechazado', 'efectivo', false],
+    ['entregado', 'no_cobrar', false],
+  ]) {
+    const order = manualSale({ metadata: { dinsides: {
+      modo: 'test', codigo: 'TEST-HIRQE5', estado: 'registrado', cobro: { metodo, monto: 89.9 },
+    } } });
+    const db = fakeDb({ order });
+    await simulateDinsidesState({ orderId: 77, estado }, { db, env: ENV, now: () => NOW });
+    const [update] = stateUpdates(db);
+    assert.equal(update.params[4], shouldPay);
+    assert.equal(update.params[5], NOW_ISO);
+  }
 });

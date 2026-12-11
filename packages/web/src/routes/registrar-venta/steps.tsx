@@ -1,14 +1,22 @@
 import { OrderRegistrationDatePicker } from '../../components/OrderRegistrationDatePicker';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import {
+  ArrowLeftRight,
+  Banknote,
   Check,
+  ChevronDown,
+  Clock,
   Copy,
   ExternalLink,
   ImagePlus,
   MapPin,
   Package,
   Plus,
+  Loader2,
+  Minus,
   Search,
+  Store,
+  Zap,
   Trash2,
   TriangleAlert,
   Truck,
@@ -25,9 +33,16 @@ import {
   needsDigitalPayment,
   clampSaleQuantity,
   limaTodayKey,
+  productPrice,
+  productStock,
+  recipientRequirements,
   saleLineProfit,
   type DocumentRequest,
 } from '../../lib/registrar-venta';
+import dinsidesLogo from '../../assets/dinsides.png';
+import yapeLogo from '../../assets/yape.png';
+import plinLogo from '../../assets/plin.png';
+import shalomLogo from '../../assets/shalom.png';
 import {
   OWN_FLEET_CARRIER,
   OWN_FLEET_COVERAGE_HINT,
@@ -65,7 +80,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from '../../components/ui/select';
-import { Choice, DeliveryDatePicker, FieldRow, NUMBER_INPUT, ProductPhoto, StepPanel } from './widgets';
+import { Choice, DeliveryDatePicker, FieldRow, NUMBER_INPUT, OptionCard, ProductPhoto, Question, StepPanel, SuggestedBadge } from './widgets';
+import { dinsidesZonePlace, quoteDinsidesShipping, searchDinsidesZones } from '../../lib/dinsides-coverage';
+import { DinsidesCoverageMap } from '../../components/DinsidesCoverageMap';
 import type { SaleFormView } from './view';
 
 /** Lo que el vendedor le manda al cliente: dónde recoger, a qué hora y el pin. */
@@ -191,84 +208,94 @@ function DocumentFields({ view }: { view: SaleFormView }) {
   return null;
 }
 
+function requiredBy(required: boolean) {
+  return required ? null : <span className="text-xs font-normal text-muted-foreground">· opcional</span>;
+}
+
+/** Destinatario: lo que pide el reparto elegido (Dinsides: nombre, celular y dirección exacta). */
 export function ClienteStep({ view }: { view: SaleFormView }) {
+  const required = recipientRequirements(view);
+  const carrier = COURIER_BRANDS[view.shippingCarrier || '']?.label || 'el courier';
+  const envio = view.delivery === 'envio';
   return (
-    <StepPanel title="Cliente" hint="Quién compra y qué comprobante pide." icon={User}>
-      <div className="space-y-4">
-      {view.isAdmin && (
-        <FieldRow label="Fecha de registro" htmlFor="order-date">
-          <OrderRegistrationDatePicker id="order-date" value={view.orderDate} onChange={view.setOrderDate} />
-          <p className="mt-1.5 text-xs text-muted-foreground">La venta aparecerá en ese día en los reportes. Cambiarla requiere dos confirmaciones.</p>
-        </FieldRow>
-      )}
-      {view.showSalespersonSelector ? (
-        <FieldRow label="Vendedora" htmlFor="salesperson-id">
-          <div className="flex flex-col gap-2 sm:flex-row">
-          <Select
-            value={view.salespersonId}
-            onValueChange={view.setSalespersonId}
-            disabled={view.salespeopleLoading}
-          >
-            <SelectTrigger
-              id="salesperson-id"
-              className="h-11 w-full border-border bg-background shadow-sm sm:h-9"
-              aria-invalid={Boolean(view.salespeopleError) || undefined}
+    <StepPanel title="¿Quién lo recibe?" hint={envio ? `Los datos que necesita ${carrier} para entregar.` : 'Quién recoge en tienda.'} icon={User}>
+      <div className="grid gap-6 xl:grid-cols-2 xl:items-start">
+        <div className="space-y-6">
+          <Question title="Datos de contacto">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="customer-name" className="text-xs">Nombre {requiredBy(required.name)}</Label>
+                <Input
+                  id="customer-name"
+                  value={view.customerName}
+                  onChange={(event) => view.setCustomerName(event.target.value)}
+                  placeholder="Nombre de quien recibe"
+                  autoComplete="name"
+                  className="h-10"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="customer-phone" className="text-xs">Celular {requiredBy(required.phone)}</Label>
+                <Input
+                  id="customer-phone"
+                  value={view.customerPhone}
+                  onChange={(event) => view.setCustomerPhone(event.target.value.replace(/\D/g, '').slice(0, 15))}
+                  placeholder="999 999 999"
+                  inputMode="numeric"
+                  autoComplete="tel"
+                  className="h-10 tabular-nums"
+                />
+              </div>
+            </div>
+          </Question>
+
+          <Question title="¿Pide comprobante?">
+            <Choice
+              value={view.documentRequest}
+              options={DOCUMENT_REQUESTS}
+              onChange={(value) => selectDocument(view, value)}
+              ariaLabel="Comprobante"
+            />
+            {view.documentRequest !== 'none' ? (
+              <p className="text-xs text-muted-foreground">Se emite después desde Pedidos.</p>
+            ) : null}
+            <DocumentFields view={view} />
+          </Question>
+        </div>
+        <div className="space-y-6">
+          {required.showStreet ? (
+            <Question
+              title="¿Dónde exactamente?"
+              hint={view.dropoffPlace ? (
+                <span className="inline-flex items-center gap-1"><MapPin className="size-3" /> {view.dropoffPlace.label}</span>
+              ) : undefined}
             >
-              <SelectValue placeholder={view.salespeopleLoading ? 'Cargando vendedoras…' : 'Selecciona una vendedora'} />
-            </SelectTrigger>
-            <SelectContent>
-              {view.salespeople.map((salesperson) => (
-                <SelectItem key={salesperson.id} value={salesperson.id}>{salesperson.name}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          {view.canCreateSalesperson ? (
-            <Button
-              type="button"
-              variant="outline"
-              className="h-11 shrink-0 cursor-pointer sm:h-9"
-              onClick={view.openSalespersonCreator}
-            >
-              <UserPlus /> Nueva vendedora
-            </Button>
+              <div className="space-y-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="shipping-street" className="text-xs">Calle y número {requiredBy(required.street)}</Label>
+                  <Input
+                    id="shipping-street"
+                    value={view.shippingStreet}
+                    onChange={(event) => view.setShippingStreet(event.target.value)}
+                    placeholder="Av. Larco 345, Dpto 402"
+                    autoComplete="street-address"
+                    className="h-10"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="shipping-note" className="text-xs">Referencia {requiredBy(false)}</Label>
+                  <Input
+                    id="shipping-note"
+                    value={view.shippingNote}
+                    onChange={(event) => view.setShippingNote(event.target.value)}
+                    placeholder="Frente al parque, puerta verde…"
+                    className="h-10"
+                  />
+                </div>
+              </div>
+            </Question>
           ) : null}
-          </div>
-          {view.salespeopleError ? (
-            <p className="mt-1.5 text-xs text-destructive">{view.salespeopleError}</p>
-          ) : null}
-        </FieldRow>
-      ) : null}
-      <FieldRow label="Nombre (opcional)" htmlFor="customer-name">
-        <Input
-          id="customer-name"
-          value={view.customerName}
-          onChange={(event) => view.setCustomerName(event.target.value)}
-          placeholder="Nombre del cliente"
-          autoComplete="name"
-        />
-      </FieldRow>
-      <FieldRow label="Teléfono (opcional)" htmlFor="customer-phone">
-          <Input
-            id="customer-phone"
-            value={view.customerPhone}
-            onChange={(event) => view.setCustomerPhone(event.target.value.replace(/\D/g, '').slice(0, 15))}
-            placeholder="999 999 999"
-            inputMode="numeric"
-            autoComplete="tel"
-          />
-      </FieldRow>
-      <FieldRow label="Comprobante">
-        <Choice
-          value={view.documentRequest}
-          options={DOCUMENT_REQUESTS}
-          onChange={(value) => selectDocument(view, value)}
-          ariaLabel="Comprobante"
-        />
-        {view.documentRequest !== 'none' ? (
-          <p className="mt-1.5 text-xs text-muted-foreground">Se emite después desde Pedidos.</p>
-        ) : null}
-      </FieldRow>
-      <DocumentFields view={view} />
+        </div>
       </div>
     </StepPanel>
   );
@@ -327,131 +354,354 @@ function EditableNumberInput({
   );
 }
 
-export function ProductosStep({ view }: { view: SaleFormView }) {
-  if (!view.lines.length) {
+const COURIER_BRANDS: Record<string, { label: string; logo?: string; icon?: typeof Truck }> = {
+  dinsides: { label: 'Dinsides', logo: dinsidesLogo },
+  shaloom: { label: 'Shalom', logo: shalomLogo },
+  nosotros: { label: 'Express', icon: Zap },
+  marvisuar: { label: 'Marvisuar', icon: Truck },
+  olva: { label: 'Olva', icon: Truck },
+};
+
+/** Con qué courier sale un producto según su tipo de envío y los couriers de la tienda (Lima). */
+function productCourier(shippingType: string | null | undefined, couriers: SaleFormView['storeCouriers']) {
+  const type = String(shippingType || '').toLowerCase();
+  if (type === 'express') return 'nosotros';
+  if (type === 'courier') return couriers?.lima || null;
+  return null;
+}
+
+export function CourierTag({ carrier, className }: { carrier: string | null; className?: string }) {
+  const brand = carrier ? COURIER_BRANDS[carrier] : null;
+  if (!brand) {
     return (
-      <StepPanel title="Productos" hint="Lo que lleva el cliente." icon={Package}>
-        <div className="flex flex-col items-center gap-2 py-10 text-center">
-          <span className="grid size-12 place-items-center rounded-full bg-muted ring-1 ring-border">
-            <Package className="size-5 text-muted-foreground" />
-          </span>
-          <p className="mt-1 text-sm font-medium">Todavía no hay productos</p>
-          <p className="text-sm text-muted-foreground">Busca en el catálogo y agrega lo que lleva.</p>
-          <Button type="button" variant="outline" className="mt-2 h-9 cursor-pointer" onClick={view.openProductPicker}>
-            <Search /> Buscar producto
-          </Button>
-        </div>
-      </StepPanel>
+      <span className={cn('inline-flex h-6 items-center gap-1 rounded-md bg-muted px-2 text-xs text-muted-foreground', className)}>
+        <Truck className="size-3" /> Sin courier
+      </span>
     );
   }
-
+  const Icon = brand.icon;
   return (
-    <StepPanel
-      title="Productos"
-      hint="Comisión fija. Si subes el precio, es tuyo."
-      icon={Package}
-      action={(
-        <Button type="button" variant="outline" size="sm" className="h-9 shrink-0 cursor-pointer" onClick={view.openProductPicker}>
-          <Plus /> Agregar
-        </Button>
-      )}
-    >
-      <ul className="divide-y divide-border">
-        {view.lines.map((line, index) => {
-          const profit = saleLineProfit(line);
-          return (
-          <li key={line.id} className={cn('py-3', index === 0 && 'pt-0')}>
-            <div className="flex items-start gap-3">
-              <ProductPhoto url={line.imageUrl} shopSku={line.shopSku} sku={line.sku} name={line.name} />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-start gap-2">
-                  <div className="min-w-0 flex-1">
-                    <p className="line-clamp-2 text-sm font-medium leading-5">{line.name}</p>
-                    <p className="font-mono text-[11px] text-muted-foreground">{line.sku}</p>
-                    {profit != null ? (
-                      <p className="mt-0.5 text-[11px] tabular-nums text-emerald-700 dark:text-emerald-400">
-                        Ganas {formatSaleMoney(profit)}
-                      </p>
-                    ) : null}
-                  </div>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    className="size-9 shrink-0 cursor-pointer"
-                    aria-label={`Quitar ${line.name}`}
-                    onClick={() => view.removeLine(line.id)}
-                  >
-                    <Trash2 />
-                  </Button>
-                </div>
-                <div className="mt-3 grid grid-cols-[4.75rem_7.5rem_minmax(0,1fr)] items-end gap-2">
-                  <div className="space-y-1">
-                    <Label htmlFor={`qty-${line.id}`} className="text-[11px] text-muted-foreground">Cant.</Label>
-                    <EditableNumberInput
-                      id={`qty-${line.id}`}
-                      value={line.quantity}
-                      inputMode="numeric"
-                      normalize={(raw) => clampSaleQuantity(raw, line.available)}
-                      onChange={(quantity) => view.updateLine(line.id, { quantity })}
-                      className={cn('h-10 bg-background sm:h-9', NUMBER_INPUT)}
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label htmlFor={`price-${line.id}`} className="text-[11px] text-muted-foreground">Precio</Label>
-                    <EditableNumberInput
-                      id={`price-${line.id}`}
-                      value={line.unitPrice}
-                      inputMode="decimal"
-                      normalize={(raw) => Math.max(0, Number(raw.replace(',', '.')) || 0)}
-                      onChange={(unitPrice) => view.updateLine(line.id, { unitPrice })}
-                      className={cn('h-10 bg-background tabular-nums sm:h-9', NUMBER_INPUT)}
-                    />
-                  </div>
-                  <p className="min-w-16 pb-2 text-right text-sm font-semibold tabular-nums">
-                    {formatSaleMoney(line.unitPrice * line.quantity)}
-                  </p>
-                </div>
-              </div>
-            </div>
-          </li>
-          );
-        })}
-      </ul>
-    </StepPanel>
+    <span className={cn('inline-flex h-6 items-center gap-1.5 rounded-md bg-background px-1.5 pr-2 text-xs font-medium ring-1 ring-border', className)}>
+      {brand.logo
+        ? <img src={brand.logo} alt="" className="size-4 rounded-[4px] object-cover" />
+        : Icon ? <Icon className="size-3.5 text-muted-foreground" /> : null}
+      {brand.label}
+    </span>
   );
 }
 
-function DinsidesQuoteCard({
-  zone,
-  amount,
-  applied,
-  onUse,
-}: {
-  zone: string;
-  amount: number;
-  applied: boolean;
-  onUse: (amount: number) => void;
-}) {
+function SalespersonPicker({ view }: { view: SaleFormView }) {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const normalize = (value: string) => value.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('es').trim();
+  const query = normalize(search);
+  const selected = view.salespeople.find((salesperson) => salesperson.id === view.salespersonId);
+  const matches = view.salespeople.filter((salesperson) => normalize(salesperson.name).includes(query));
+
+  const selectSalesperson = (id: string) => {
+    view.setSalespersonId(id);
+    setOpen(false);
+    setSearch('');
+  };
+
   return (
-    <div className="mt-3 rounded-md bg-muted/50 px-3 py-2.5 ring-1 ring-border">
-      <div className="flex items-baseline justify-between gap-3">
-        <span className="min-w-0 text-sm font-semibold">Dinsides · {zone}</span>
-        <span className="shrink-0 text-sm font-semibold tabular-nums">{formatSaleMoney(amount)}</span>
-      </div>
-      <div className="mt-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-        <p className="text-xs text-muted-foreground">Tarifa regular · {DINSIDES_PACKAGE_LIMIT}</p>
-        {applied ? null : (
-          <button
-            type="button"
-            className="cursor-pointer text-xs font-medium text-primary underline underline-offset-2"
-            onClick={() => onUse(amount)}
-          >
-            Usar {formatSaleMoney(amount)}
-          </button>
+    <Popover open={open} onOpenChange={(nextOpen) => {
+      setOpen(nextOpen);
+      if (!nextOpen) setSearch('');
+    }}>
+      <PopoverTrigger asChild>
+        <Button
+          id="salesperson-id"
+          type="button"
+          variant="outline"
+          disabled={view.salespeopleLoading}
+          aria-labelledby="salesperson-label salesperson-value"
+          aria-describedby={view.salespeopleError ? 'salesperson-error' : undefined}
+          aria-invalid={view.salespeopleError ? true : undefined}
+          className="h-10 min-w-0 flex-1 justify-start rounded-md font-normal sm:w-64 sm:flex-none"
+        >
+          <User className="size-4 text-muted-foreground" aria-hidden="true" />
+          <span id="salesperson-value" className="min-w-0 flex-1 truncate text-left">
+            {selected?.name || (view.salespeopleLoading ? 'Cargando…' : 'Elige vendedor')}
+          </span>
+          <ChevronDown className="size-4 text-muted-foreground" aria-hidden="true" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        aria-labelledby="salesperson-label"
+        className="max-h-(--radix-popover-content-available-height) w-80 max-w-[calc(100vw-2rem)] gap-2 rounded-md p-2"
+      >
+        <div className="relative shrink-0">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+          <Input
+            aria-label="Buscar vendedor por nombre"
+            placeholder="Buscar por nombre"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              if (matches.length === 1) selectSalesperson(matches[0].id);
+            }}
+            autoComplete="off"
+            className="h-10 pl-8"
+          />
+        </div>
+        {matches.length ? (
+          <ul className="min-h-0 max-h-64 space-y-0.5 overflow-y-auto">
+            {matches.map((salesperson) => (
+              <li key={salesperson.id} className="p-0.5">
+                <button
+                  type="button"
+                  aria-pressed={salesperson.id === view.salespersonId}
+                  className="flex min-h-10 w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring aria-pressed:bg-primary/5"
+                  onClick={() => selectSalesperson(salesperson.id)}
+                >
+                  <span className="min-w-0 flex-1 wrap-break-word">{salesperson.name}</span>
+                  {salesperson.id === view.salespersonId ? <Check className="size-4 shrink-0 text-primary" aria-hidden="true" /> : null}
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p role="status" className="px-2 py-2 text-sm text-muted-foreground">
+            {view.salespeople.length ? 'No se encontraron vendedores.' : 'No hay vendedores disponibles.'}
+          </p>
         )}
-      </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function SellerBar({ view }: { view: SaleFormView }) {
+  if (!view.isAdmin && !view.showSalespersonSelector) return null;
+  return (
+    <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
+      {view.showSalespersonSelector ? (
+        <div className="w-full min-w-0 space-y-1.5 sm:w-auto">
+          <Label id="salesperson-label" htmlFor="salesperson-id" className="text-xs">Vendedor</Label>
+          <div className="flex items-center gap-2">
+            <SalespersonPicker view={view} />
+            {view.canCreateSalesperson ? (
+              <Button type="button" variant="ghost" size="sm" className="h-10 shrink-0 cursor-pointer text-muted-foreground" aria-label="Agregar vendedor" onClick={view.openSalespersonCreator}>
+                <UserPlus /> Agregar
+              </Button>
+            ) : null}
+          </div>
+          {view.salespeopleError ? <p id="salesperson-error" className="text-xs text-destructive">{view.salespeopleError}</p> : null}
+        </div>
+      ) : null}
+      {view.isAdmin ? (
+        <div className="space-y-1.5 sm:ml-auto">
+          <Label htmlFor="order-date" className="text-xs">Fecha de registro</Label>
+          <OrderRegistrationDatePicker id="order-date" value={view.orderDate} onChange={view.setOrderDate} />
+        </div>
+      ) : null}
     </div>
+  );
+}
+
+function QuantityStepper({ line, view }: { line: SaleFormView['lines'][number]; view: SaleFormView }) {
+  const max = line.available == null ? Infinity : Number(line.available);
+  return (
+    <div className="inline-flex h-9 items-center rounded-md ring-1 ring-border">
+      <button
+        type="button"
+        className="grid h-9 w-8 cursor-pointer place-items-center text-muted-foreground hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+        aria-label={`Quitar una unidad de ${line.name}`}
+        disabled={line.quantity <= 1}
+        onClick={() => view.updateLine(line.id, { quantity: line.quantity - 1 })}
+      >
+        <Minus className="size-3.5" />
+      </button>
+      <EditableNumberInput
+        id={`qty-${line.id}`}
+        value={line.quantity}
+        inputMode="numeric"
+        normalize={(raw) => clampSaleQuantity(raw, line.available)}
+        onChange={(quantity) => view.updateLine(line.id, { quantity })}
+        className={cn('h-9 w-10 rounded-none border-0 bg-transparent px-0 text-center shadow-none focus-visible:ring-0', NUMBER_INPUT)}
+      />
+      <button
+        type="button"
+        className="grid h-9 w-8 cursor-pointer place-items-center text-muted-foreground hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+        aria-label={`Agregar una unidad de ${line.name}`}
+        disabled={line.quantity >= max}
+        onClick={() => view.updateLine(line.id, { quantity: line.quantity + 1 })}
+      >
+        <Plus className="size-3.5" />
+      </button>
+    </div>
+  );
+}
+
+/** Con qué sale la venta según sus productos: un solo courier, o aviso si se mezclan. */
+function CourierSummary({ view }: { view: SaleFormView }) {
+  if (!view.lines.length) return null;
+  const carriers = [...new Set(view.lines.map((line) => productCourier(line.shippingType, view.storeCouriers)))];
+  const single = carriers.length === 1 ? carriers[0] : null;
+  if (single) {
+    const brand = COURIER_BRANDS[single];
+    return (
+      <div className="flex items-center gap-3 rounded-md bg-muted/50 px-3 py-2.5 ring-1 ring-border">
+        <CourierTag carrier={single} />
+        <p className="min-w-0 text-sm">
+          En Lima sale con <span className="font-medium">{brand?.label}</span>
+          {view.storeCouriers?.provincia && COURIER_BRANDS[view.storeCouriers.provincia] ? (
+            <span className="text-muted-foreground"> · a provincia, con {COURIER_BRANDS[view.storeCouriers.provincia].label}</span>
+          ) : null}
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div className="flex items-start gap-2 rounded-md bg-amber-500/10 px-3 py-2.5 text-sm text-amber-800 ring-1 ring-amber-500/30 dark:text-amber-300">
+      <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+      <p className="min-w-0">
+        {carriers.includes(null)
+          ? 'Hay productos sin tipo de envío: el reparto se elige en Entrega.'
+          : 'Los productos salen con couriers distintos: el reparto se elige en Entrega.'}
+      </p>
+    </div>
+  );
+}
+
+export function ProductosStep({ view }: { view: SaleFormView }) {
+  const query = view.productSearch.trim();
+  const results = view.productResults;
+  return (
+    <StepPanel title="¿Qué lleva?" hint="Busca y agrega los productos." icon={Package}>
+      <div className="space-y-4">
+        <SellerBar view={view} />
+
+        <div className="grid gap-6 xl:grid-cols-2 xl:items-start">
+        <div>
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              id="sale-product-search"
+              value={view.productSearch}
+              onChange={(event) => view.setProductSearch(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter') return;
+                event.preventDefault();
+                const first = results.find((product) => view.canAddProduct(product));
+                if (first) view.addProduct(first);
+              }}
+              placeholder="Buscar por nombre o SKU"
+              autoComplete="off"
+              autoFocus
+              className="h-11 bg-background pl-9 text-base sm:text-sm"
+            />
+            {view.productsFetching ? (
+              <Loader2 className="absolute top-1/2 right-3 size-4 -translate-y-1/2 animate-spin text-muted-foreground motion-reduce:animate-none" />
+            ) : null}
+          </div>
+          <p className="mt-2 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
+            {view.productsSearched ? `Resultados para «${view.productsSearched}»` : 'Recientes'}
+          </p>
+          <ul className="mt-1 max-h-80 xl:max-h-[28rem] divide-y divide-border overflow-y-auto rounded-md ring-1 ring-border">
+            {results.map((product) => {
+              const available = view.canAddProduct(product);
+              const inSale = view.lines.find((line) => line.productId === product.id);
+              return (
+                <li key={product.id}>
+                  <button
+                    type="button"
+                    disabled={!available}
+                    onClick={() => view.addProduct(product)}
+                    className="flex w-full cursor-pointer items-center gap-3 px-3 py-2.5 text-left transition-colors hover:bg-muted/60 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <ProductPhoto url={product.imageUrl} shopSku={product.listings?.[0]?.shopSku} sku={product.mainSku} name={product.name} size="sm" />
+                    <span className="min-w-0 flex-1">
+                      <span className="line-clamp-1 text-sm font-medium">{product.name}</span>
+                      <span className="text-xs text-muted-foreground">
+                        <span className="font-mono">{product.mainSku}</span>
+                        {' · '}
+                        {productStock(product) > 0 ? `${productStock(product)} en stock` : 'Sin stock'}
+                      </span>
+                    </span>
+                    <CourierTag carrier={productCourier(product.shippingType, view.storeCouriers)} className="hidden sm:inline-flex" />
+                    <span className="w-20 shrink-0 text-right text-sm font-semibold tabular-nums">{formatSaleMoney(productPrice(product))}</span>
+                    <span className={cn(
+                      'grid size-8 shrink-0 place-items-center rounded-md',
+                      inSale ? 'bg-primary text-primary-foreground' : 'bg-muted text-foreground',
+                    )}>
+                      {inSale ? <span className="text-xs font-semibold tabular-nums">{inSale.quantity}</span> : <Plus className="size-4" />}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+            {!results.length && !view.productsFetching ? (
+              <li className="px-3 py-6 text-center text-sm text-muted-foreground">
+                {query ? 'No hay productos con ese nombre o SKU.' : 'Escribe para buscar en el catálogo.'}
+              </li>
+            ) : null}
+          </ul>
+        </div>
+
+        {view.lines.length ? (
+          <div className="space-y-3">
+            <p className="text-sm font-semibold">
+              En la venta <span className="font-normal text-muted-foreground">· {view.lines.reduce((sum, line) => sum + line.quantity, 0)} u</span>
+            </p>
+            <ul className="divide-y divide-border">
+              {view.lines.map((line, index) => {
+                const profit = saleLineProfit(line);
+                return (
+                  <li key={line.id} className={cn('flex flex-wrap items-center gap-x-3 gap-y-2 py-3', index === 0 && 'pt-0')}>
+                    <ProductPhoto url={line.imageUrl} shopSku={line.shopSku} sku={line.sku} name={line.name} />
+                    <div className="min-w-0 flex-1 basis-48">
+                      <p className="line-clamp-2 text-sm font-medium leading-5">{line.name}</p>
+                      <div className="mt-1 flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-[11px] text-muted-foreground">{line.sku}</span>
+                        <CourierTag carrier={productCourier(line.shippingType, view.storeCouriers)} />
+                        {profit != null ? (
+                          <span className="text-[11px] tabular-nums text-emerald-700 dark:text-emerald-400">Ganas {formatSaleMoney(profit)}</span>
+                        ) : null}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <QuantityStepper line={line} view={view} />
+                      <span className="text-xs text-muted-foreground">×</span>
+                      <EditableNumberInput
+                        id={`price-${line.id}`}
+                        value={line.unitPrice}
+                        inputMode="decimal"
+                        normalize={(raw) => Math.max(0, Number(raw.replace(',', '.')) || 0)}
+                        onChange={(unitPrice) => view.updateLine(line.id, { unitPrice })}
+                        className={cn('h-9 w-24 bg-background text-right tabular-nums', NUMBER_INPUT)}
+                      />
+                      <p className="w-20 text-right text-sm font-semibold tabular-nums">{formatSaleMoney(line.unitPrice * line.quantity)}</p>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        className="size-9 shrink-0 cursor-pointer text-muted-foreground"
+                        aria-label={`Quitar ${line.name}`}
+                        onClick={() => view.removeLine(line.id)}
+                      >
+                        <Trash2 />
+                      </Button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+            <CourierSummary view={view} />
+          </div>
+        ) : (
+          <div className="hidden min-h-40 flex-col items-center justify-center gap-1 rounded-md border border-dashed border-border px-6 text-center xl:flex">
+            <Package className="size-5 text-muted-foreground" />
+            <p className="text-sm font-medium">Todavía no hay productos</p>
+            <p className="text-xs text-muted-foreground">Toca un producto de la lista para agregarlo.</p>
+          </div>
+        )}
+        </div>
+      </div>
+    </StepPanel>
   );
 }
 
@@ -511,11 +761,12 @@ function ShalomLabelFields({ view }: { view: SaleFormView }) {
     view.setShalomLabel((current) => ({ ...current, [field]: value }));
 
   return (
-    <FieldRow label="Etiqueta Shalom">
-      <div className="space-y-3 rounded-md bg-muted/50 p-3 ring-1 ring-border">
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="space-y-1 sm:col-span-2">
-            <Label htmlFor="shalom-name" className="text-[11px] text-muted-foreground">Nombre completo</Label>
+    <fieldset className="@container min-w-0">
+      <legend className="mb-2.5 text-sm font-semibold">Etiqueta Shalom</legend>
+      <div className="space-y-3 border-t border-border pt-3">
+        <div className="grid gap-3 @min-[20rem]:grid-cols-2">
+          <div className="min-w-0 space-y-1 @min-[20rem]:col-span-2">
+            <Label htmlFor="shalom-name" className="text-xs">Nombre completo</Label>
             <Input
               id="shalom-name"
               value={label.name}
@@ -525,8 +776,8 @@ function ShalomLabelFields({ view }: { view: SaleFormView }) {
               className="bg-background"
             />
           </div>
-          <div className="space-y-1">
-            <Label htmlFor="shalom-dni" className="text-[11px] text-muted-foreground">DNI</Label>
+          <div className="min-w-0 space-y-1">
+            <Label htmlFor="shalom-dni" className="text-xs">DNI</Label>
             <Input
               id="shalom-dni"
               value={label.dni}
@@ -537,269 +788,409 @@ function ShalomLabelFields({ view }: { view: SaleFormView }) {
               className={cn('bg-background tabular-nums', NUMBER_INPUT)}
             />
           </div>
-          <div className="space-y-1">
-            <Label htmlFor="shalom-phone" className="text-[11px] text-muted-foreground">Celular</Label>
+          <div className="min-w-0 space-y-1">
+            <Label htmlFor="shalom-phone" className="text-xs">Celular</Label>
             <Input
               id="shalom-phone"
               value={label.phone}
               onChange={(event) => set('phone')(event.target.value.replace(/[^\d /]/g, '').slice(0, 40))}
-              placeholder="999 999 999 / 988 888 888"
+              placeholder="999 999 999 / …"
               inputMode="tel"
               autoComplete="off"
               className="bg-background tabular-nums"
             />
           </div>
-          <div className="space-y-1 sm:col-span-2">
-            <Label htmlFor="shalom-sede" className="text-[11px] text-muted-foreground">Sede</Label>
+          <div className="min-w-0 space-y-1 @min-[20rem]:col-span-2">
+            <Label htmlFor="shalom-sede" className="text-xs">Sede</Label>
             <Input
               id="shalom-sede"
               value={label.sede}
               onChange={(event) => set('sede')(event.target.value)}
-              placeholder="Arequipa / Alto Selva Alegre / Av Lima"
+              placeholder="Ej. Alto Selva Alegre"
               autoComplete="off"
               className="bg-background"
             />
           </div>
         </div>
         <p className="text-xs text-muted-foreground">
-          Toma los datos del cliente; puedes cambiarlos. La etiqueta se imprime al confirmar el pedido y desde la bandeja.
+          Puedes cambiar estos datos para la etiqueta. Imprímela al confirmar el pedido o desde la bandeja.
         </p>
       </div>
-    </FieldRow>
+    </fieldset>
+  );
+}
+
+const CARRIER_DETAILS: Record<string, string> = {
+  dinsides: 'A domicilio, Lima y Callao',
+  nosotros: 'Nuestra movilidad, Lima',
+  shaloom: 'Agencia, provincia',
+  marvisuar: 'Agencia, provincia',
+};
+
+function CarrierIcon({ carrier }: { carrier: string }) {
+  const brand = COURIER_BRANDS[carrier];
+  if (brand?.logo) return <img src={brand.logo} alt="" className="size-9 object-cover" />;
+  const Icon = brand?.icon || Truck;
+  return <Icon className="size-4" />;
+}
+
+/** Destino con Dinsides: se elige el distrito en su mapa de cobertura o buscándolo, con su tarifa. */
+function DinsidesDestination({ view }: { view: SaleFormView }) {
+  const [query, setQuery] = useState('');
+  const [mapOpen, setMapOpen] = useState(false);
+  const quote = quoteDinsidesShipping(view.dropoffPlace);
+  const selected = quote?.covered ? quote.zone : null;
+  const matches = query.trim() ? searchDinsidesZones(query).slice(0, 6) : [];
+  const choose = (name: string) => {
+    const place = dinsidesZonePlace(name);
+    if (place) view.setDropoffPlace(place);
+    setQuery('');
+    setMapOpen(false);
+  };
+  return (
+    <div className="grid gap-4 md:grid-cols-[minmax(0,15rem)_minmax(0,1fr)] md:items-start xl:grid-cols-1">
+      <div className="space-y-3">
+        <div className="relative">
+          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter') return;
+              event.preventDefault();
+              if (matches[0]) choose(matches[0].name);
+            }}
+            placeholder="Busca el distrito"
+            aria-label="Buscar distrito de Dinsides"
+            autoComplete="off"
+            className="h-10 bg-background pl-9"
+          />
+        </div>
+        {matches.length ? (
+          <ul className="divide-y divide-border rounded-md ring-1 ring-border">
+            {matches.map((zone) => (
+              <li key={zone.name}>
+                <button
+                  type="button"
+                  onClick={() => choose(zone.name)}
+                  className="flex w-full cursor-pointer items-center justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-muted/60"
+                >
+                  <span className="min-w-0 truncate">{zone.name}</span>
+                  <span className="shrink-0 font-semibold tabular-nums">{formatSaleMoney(zone.amount)}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : query.trim() ? (
+          <p className="text-xs text-muted-foreground">Dinsides no reparte en «{query.trim()}». Para provincia elige Shalom.</p>
+        ) : null}
+        {selected && quote?.covered ? (
+          <div className="rounded-md bg-primary/5 px-3 py-2.5 ring-1 ring-primary/30">
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="flex min-w-0 items-center gap-1.5 text-sm font-semibold">
+                <MapPin className="size-3.5 shrink-0 text-primary" />
+                <span className="truncate">{selected}</span>
+              </span>
+              <span className="shrink-0 text-sm font-semibold tabular-nums">{formatSaleMoney(quote.amount)}</span>
+            </div>
+            <p className="mt-0.5 text-xs text-muted-foreground">Tarifa regular · {DINSIDES_PACKAGE_LIMIT}</p>
+          </div>
+        ) : (
+          <p className="text-xs text-muted-foreground">Lima y Callao desde {formatSaleMoney(DINSIDES_MIN_AMOUNT)}.</p>
+        )}
+      </div>
+      <Button type="button" variant="outline" className="h-11 justify-self-start md:hidden" aria-expanded={mapOpen} aria-controls="sale-coverage-map" onClick={() => setMapOpen(!mapOpen)}>
+        <MapPin /> {mapOpen ? 'Ocultar mapa' : 'Ver mapa de cobertura'}
+      </Button>
+      <div id="sale-coverage-map" className={cn('min-w-0 rounded-md bg-muted/30 p-2 ring-1 ring-border md:block', !mapOpen && 'hidden')}>
+        <div className="mx-auto max-w-md">
+          <DinsidesCoverageMap selected={selected} onSelect={choose} />
+        </div>
+      </div>
+    </div>
   );
 }
 
 export function EntregaStep({ view }: { view: SaleFormView }) {
-  return (
-    <StepPanel title="Entrega" hint="Cómo y cuándo lo recibe." icon={Truck}>
-      <div className="space-y-4">
-      <FieldRow label="Cómo">
-        <div className="flex flex-wrap items-center gap-2">
-          <Choice
-            value={view.delivery}
-            options={[
-              { value: 'envio', label: 'Envío' },
-              { value: 'recojo', label: 'Recojo' },
-            ]}
-            onChange={(value) => {
-              view.setDelivery(value);
-              if (value === 'recojo') {
-                view.setShippingCarrier('');
-                view.setDropoffPlace(null);
-                view.setShippingNote('');
-                view.setSellerShippingInput('');
-              }
-            }}
-            ariaLabel="Método de entrega"
-          />
-          <DeliveryDatePicker
-            value={view.deliveryDate}
-            onChange={view.setDeliveryDate}
-            minDateKey={limaTodayKey()}
-            ariaLabel={view.delivery === 'envio' ? 'Fecha de entrega' : 'Fecha de recojo'}
-          />
-        </div>
-      </FieldRow>
+  const envio = view.delivery === 'envio';
+  const dinsidesQuote = quoteDinsidesShipping(view.dropoffPlace);
+  const chooseDelivery = (value: 'envio' | 'recojo') => {
+    view.setDelivery(value);
+    if (value === 'recojo') {
+      view.setShippingCarrier('');
+      view.setDropoffPlace(null);
+      view.setShippingNote('');
+      view.setSellerShippingInput('');
+    }
+  };
+  // Lima primero (Dinsides, Express), después agencias; el sugerido siempre arriba.
+  const CARRIER_ORDER = ['dinsides', 'nosotros', 'shaloom', 'marvisuar'];
+  const orderedCarriers = [...SHIPPING_CARRIERS].sort((left, right) => {
+    const rank = (value: string) => (value === view.suggestedCarrier ? -1 : CARRIER_ORDER.indexOf(value));
+    return rank(left.value) - rank(right.value);
+  });
+  const carrierAside = (carrier: string) => {
+    if (carrier === DINSIDES_CARRIER && dinsidesQuote?.covered) return formatSaleMoney(dinsidesQuote.amount);
+    if (carrier === DINSIDES_CARRIER && !view.dropoffPlace) return <span className="text-xs font-normal text-muted-foreground">desde {formatSaleMoney(DINSIDES_MIN_AMOUNT)}</span>;
+    if (carrier === OWN_FLEET_CARRIER && view.shippingCarrier === OWN_FLEET_CARRIER && view.shippingQuote?.charged) {
+      return formatSaleMoney(view.shippingQuote.total);
+    }
+    return null;
+  };
+  const carrierDescription = (carrier: string) => {
+    if (carrier === DINSIDES_CARRIER && dinsidesQuote && !dinsidesQuote.covered) return `Sin tarifa regular para ${dinsidesQuote.district || 'ese destino'}`;
+    return CARRIER_DETAILS[carrier];
+  };
 
-      {view.delivery === 'envio' ? (
-        <>
-          <FieldRow label="Reparto">
-            <Choice
-              value={view.shippingCarrier}
-              options={SHIPPING_CARRIERS}
-              onChange={view.setShippingCarrier}
-              ariaLabel="Reparto"
-            />
-            {view.shippingCarrier === OWN_FLEET_CARRIER && (
-              <div className="mt-2 flex items-start gap-2 rounded-md bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-800 ring-1 ring-amber-500/30 dark:text-amber-300">
-                <TriangleAlert className="mt-px size-3.5 shrink-0" />
-                <p className="min-w-0">
-                  {OWN_FLEET_COVERAGE_HINT}
-                  {view.isAdmin ? (
-                    <>
-                      {' '}
-                      <button
-                        type="button"
-                        className="cursor-pointer underline underline-offset-2"
-                        onClick={() => view.navigate('/settings')}
-                      >
-                        Ver distritos
-                      </button>
-                    </>
-                  ) : null}
-                </p>
-              </div>
-            )}
-          </FieldRow>
-          {isSellerPricedShipping(view.shippingCarrier) ? (
-            <FieldRow label="Precio envío" htmlFor="seller-shipping">
-              <Input
-                id="seller-shipping"
-                type="number"
-                inputMode="decimal"
-                min={0}
-                step="0.01"
-                value={view.sellerShippingInput}
-                onChange={(event) => view.setSellerShippingInput(event.target.value)}
-                placeholder="0.00"
-                className={cn('h-10 bg-background sm:max-w-40 sm:h-9', NUMBER_INPUT)}
+  return (
+    <StepPanel title="¿Cómo le llega?" hint="Elige envío o recojo, con quién sale y a dónde." icon={Truck}>
+      <div className="grid gap-6 xl:grid-cols-2 xl:items-start">
+        <div className="@container min-w-0 space-y-6">
+          <Question title="Entrega">
+            <div role="radiogroup" aria-label="Método de entrega" className="grid gap-2 @min-[24rem]:grid-cols-2">
+              <OptionCard
+                selected={envio}
+                onSelect={() => chooseDelivery('envio')}
+                icon={<Truck className="size-4" />}
+                title="Envío"
+                description="Lo llevamos a su dirección"
               />
-              {view.shippingCarrier === DINSIDES_CARRIER ? (
-                <p className="mt-1.5 text-xs text-muted-foreground">
-                  Lima y Callao desde {formatSaleMoney(DINSIDES_MIN_AMOUNT)}.{' '}
-                  <DinsidesRatesPopover />
-                </p>
-              ) : (
-                <p className="mt-1.5 text-xs text-muted-foreground">Lo pone el vendedor.</p>
-              )}
-            </FieldRow>
-          ) : null}
-          {view.shippingCarrier === SHALOM_CARRIER ? <ShalomLabelFields view={view} /> : null}
-          <FieldRow label="Dirección">
-            <PlacePicker
-              value={view.dropoffPlace}
-              onChange={view.setDropoffPlace}
-              placeholder="Distrito de Lima metropolitana"
-            />
-            {view.shippingCarrier === OWN_FLEET_CARRIER && view.dropoffPlace && view.shippingQuote?.charged && (
-              <div className="mt-3 rounded-md bg-muted/50 px-3 py-2.5 ring-1 ring-border">
-                <div className="flex items-baseline justify-between gap-3">
-                  <span className="text-sm font-semibold">
-                    Zona {view.shippingQuote.priceZoneName || 'sin nombre'}
-                  </span>
-                  <span className="shrink-0 text-sm font-semibold tabular-nums">
-                    {formatSaleMoney(view.shippingQuote.total)}
-                  </span>
+              <OptionCard
+                selected={!envio}
+                onSelect={() => chooseDelivery('recojo')}
+                icon={<Store className="size-4" />}
+                title="Recojo en tienda"
+                description="Lo recoge el cliente"
+              />
+            </div>
+          </Question>
+          {envio ? (
+            <>
+              <Question title="¿Con quién sale?" hint={view.courierHint}>
+                <div role="radiogroup" aria-label="Reparto" className="grid gap-2 @min-[24rem]:grid-cols-2">
+                  {orderedCarriers.map((option) => (
+                    <OptionCard
+                      key={option.value}
+                      selected={view.shippingCarrier === option.value}
+                      onSelect={() => view.setShippingCarrier(option.value)}
+                      icon={<CarrierIcon carrier={option.value} />}
+                      title={COURIER_BRANDS[option.value]?.label || option.label}
+                      description={carrierDescription(option.value)}
+                      aside={carrierAside(option.value)}
+                      badge={view.suggestedCarrier === option.value ? <SuggestedBadge /> : null}
+                    />
+                  ))}
                 </div>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  {view.shippingQuote.zoneLabel}
-                  {' · '}
-                  {formatDistanceKm(view.shippingQuote.distanceKm)} desde el almacén
-                </p>
-              </div>
-            )}
-            {view.shippingCarrier === OWN_FLEET_CARRIER && view.dropoffPlace && view.shippingQuote && !view.shippingQuote.charged && (
-              <p className="mt-3 rounded-md bg-destructive/5 px-3 py-2 text-sm text-destructive ring-1 ring-destructive/20">
-                {OWN_FLEET_OUT_OF_RANGE_MESSAGE}
-              </p>
-            )}
-            {view.shippingCarrier === DINSIDES_CARRIER && view.dinsidesQuote?.covered && (
-              <DinsidesQuoteCard
-                zone={view.dinsidesQuote.zone}
-                amount={view.dinsidesQuote.amount}
-                applied={Number(view.sellerShippingInput) === view.dinsidesQuote.amount}
-                onUse={view.useDinsidesPrice}
-              />
-            )}
-            {view.shippingCarrier === DINSIDES_CARRIER && view.dinsidesQuote && !view.dinsidesQuote.covered && (
-              <p className="mt-3 rounded-md bg-amber-500/10 px-3 py-2 text-sm text-amber-800 ring-1 ring-amber-500/30 dark:text-amber-300">
-                Dinsides no tiene tarifa regular para {view.dinsidesQuote.district || 'esa dirección'}. Envío a agencia
-                Shalom, Olva o Marvisur: {formatSaleMoney(DINSIDES_AGENCY_AMOUNT)}.
-              </p>
-            )}
-            {view.shippingCarrier === DINSIDES_CARRIER && !view.dropoffPlace && (
-              <p className="mt-1.5 text-xs text-muted-foreground">Busca la dirección para ver la tarifa de Dinsides.</p>
-            )}
-            {view.shippingCarrier === OWN_FLEET_CARRIER && !view.dropoffPlace && (
-              <p className="mt-1.5 text-xs text-muted-foreground">Busca un distrito de Lima metropolitana.</p>
-            )}
-          </FieldRow>
-          <FieldRow label="Referencia" htmlFor="shipping-note">
-            <Input
-              id="shipping-note"
-              value={view.shippingNote}
-              onChange={(event) => view.setShippingNote(event.target.value)}
-              placeholder="Dpto, color de puerta…"
+                {view.shippingCarrier === OWN_FLEET_CARRIER && view.dropoffPlace && view.shippingQuote && !view.shippingQuote.charged ? (
+                  <p className="rounded-md bg-destructive/5 px-3 py-2 text-sm text-destructive ring-1 ring-destructive/20">
+                    {OWN_FLEET_OUT_OF_RANGE_MESSAGE}
+                  </p>
+                ) : null}
+                {view.shippingCarrier === DINSIDES_CARRIER && dinsidesQuote && !dinsidesQuote.covered ? (
+                  <p className="rounded-md bg-amber-500/10 px-3 py-2 text-sm text-amber-800 ring-1 ring-amber-500/30 dark:text-amber-300">
+                    Dinsides no tiene tarifa regular para {dinsidesQuote.district || 'esa dirección'}. Envío a agencia
+                    Shalom, Olva o Marvisur: {formatSaleMoney(DINSIDES_AGENCY_AMOUNT)}.
+                  </p>
+                ) : null}
+              </Question>
+              {isSellerPricedShipping(view.shippingCarrier) ? (
+                <Question
+                  title="¿Cuánto cobras por el envío?"
+                  hint={view.shippingCarrier === DINSIDES_CARRIER
+                    ? <>{dinsidesQuote?.covered ? 'Sale con la tarifa de Dinsides; cámbiala si cobras otro monto.' : 'Elige el destino para ver la tarifa de Dinsides.'} <DinsidesRatesPopover /></>
+                    : 'Lo pone el vendedor.'}
+                >
+                  <div className="relative sm:max-w-40">
+                    <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-sm text-muted-foreground">S/</span>
+                    <Input
+                      id="seller-shipping"
+                      aria-label="Cuánto cobras por el envío"
+                      type="number"
+                      inputMode="decimal"
+                      min={0}
+                      step="0.01"
+                      value={view.sellerShippingInput}
+                      onChange={(event) => view.setSellerShippingInput(event.target.value)}
+                      placeholder="0.00"
+                      className={cn('h-10 bg-background pl-8 tabular-nums', NUMBER_INPUT)}
+                    />
+                  </div>
+                </Question>
+              ) : null}
+            </>
+          ) : null}
+          <Question title={envio ? '¿Para cuándo?' : '¿Cuándo recoge?'}>
+            <DeliveryDatePicker
+              value={view.deliveryDate}
+              onChange={view.setDeliveryDate}
+              minDateKey={limaTodayKey()}
+              ariaLabel={envio ? 'Fecha de entrega' : 'Fecha de recojo'}
             />
-          </FieldRow>
-        </>
-      ) : (
-        <FieldRow label="Tienda">
-          <PickupCard origin={view.fleetOrigin} />
-        </FieldRow>
-      )}
+          </Question>
+        </div>
+        <div className="min-w-0 space-y-6">
+          {envio ? (
+            <>
+              <Question title="¿A dónde va?" hint={view.shippingCarrier === DINSIDES_CARRIER ? 'Cobertura de Dinsides en Lima y Callao.' : undefined}>
+                {view.shippingCarrier === DINSIDES_CARRIER ? (
+                  <DinsidesDestination view={view} />
+                ) : (
+                  <PlacePicker
+                    value={view.dropoffPlace}
+                    onChange={view.setDropoffPlace}
+                    placeholder="Distrito o ciudad de destino"
+                  />
+                )}
+              </Question>
+              {view.shippingCarrier === SHALOM_CARRIER ? <ShalomLabelFields view={view} /> : null}
+            </>
+          ) : (
+            <Question title="Dónde recoge">
+              <PickupCard origin={view.fleetOrigin} />
+            </Question>
+          )}
+        </div>
       </div>
     </StepPanel>
   );
 }
 
+const PAYMENT_ICONS: Record<string, ReactNode> = {
+  efectivo: <Banknote className="size-4 text-emerald-700" />,
+  yape_plin: (
+    <span className="flex -space-x-1.5">
+      <img src={yapeLogo} alt="" className="size-5 rounded-[4px] ring-2 ring-muted" />
+      <img src={plinLogo} alt="" className="size-5 rounded-[4px] ring-2 ring-muted" />
+    </span>
+  ),
+  transferencia: <ArrowLeftRight className="size-4 text-sky-700" />,
+  despues: <Clock className="size-4" />,
+};
+
+const PAYMENT_DETAILS: Record<string, string> = {
+  efectivo: 'Ya recibieron el dinero',
+  yape_plin: 'Pagó con Yape o Plin',
+  transferencia: 'Pagó por transferencia',
+  despues: 'Queda pendiente de cobro',
+};
+
 export function PagoStep({ view }: { view: SaleFormView }) {
+  const dinsides = view.delivery === 'envio' && view.shippingCarrier === DINSIDES_CARRIER;
+  const collect = dinsides && view.collectOnDelivery;
+  const chooseMethod = (value: (typeof PAYMENT_METHODS)[number]['value']) => {
+    view.setPaymentMethod(value);
+    if (value === 'efectivo' || value === 'despues') view.setPaymentProof(null);
+    if (value !== 'efectivo') view.setReceivedBy('');
+    view.setPaidTo(needsDigitalPayment(value) ? (view.paidTo || 'empresa') : '');
+  };
+  const methods = dinsides ? PAYMENT_METHODS.filter((option) => option.value !== 'despues') : PAYMENT_METHODS;
+  const methodQuestion = collect ? null : (
+      <Question title={dinsides ? '¿Cómo pagó?' : 'Método de pago'}>
+        <div role="radiogroup" aria-label="Método de pago" className="grid gap-2 sm:grid-cols-2">
+          {methods.map((option) => (
+            <OptionCard
+              key={option.value}
+              selected={view.paymentMethod === option.value}
+              onSelect={() => chooseMethod(option.value)}
+              icon={PAYMENT_ICONS[option.value]}
+              title={option.value === 'despues' ? 'Paga después' : option.label}
+              description={PAYMENT_DETAILS[option.value]}
+            />
+          ))}
+        </div>
+      </Question>
+  );
   return (
-    <StepPanel title="Pago" hint="Cómo cobras esta venta." icon={Wallet}>
-      <div className="space-y-4">
-      <FieldRow label="Método">
-        <Choice
-          value={view.paymentMethod}
-          options={PAYMENT_METHODS}
-          onChange={(value) => {
-            view.setPaymentMethod(value);
-            if (value === 'efectivo' || value === 'despues') view.setPaymentProof(null);
-            if (value !== 'efectivo') view.setReceivedBy('');
-            view.setPaidTo(needsDigitalPayment(value) ? (view.paidTo || 'empresa') : '');
-          }}
-          ariaLabel="Método de pago"
-        />
-        {view.paymentMethod === 'despues' ? (
-          <p className="mt-1.5 text-xs text-muted-foreground">La venta queda pendiente de cobro.</p>
-        ) : null}
-      </FieldRow>
-
-      {view.paymentMethod === 'efectivo' && (
-        <FieldRow label="Recibió el efectivo" htmlFor="received-by">
-          <Input
-            id="received-by"
-            value={view.receivedBy}
-            onChange={(event) => view.setReceivedBy(event.target.value)}
-            placeholder="Nombre de quien recibió el dinero"
-            required
-            maxLength={200}
-          />
-        </FieldRow>
-      )}
-
-      {needsDigitalPayment(view.paymentMethod) && (
-        <FieldRow label="Pagaron a">
-          <Choice
-            value={view.paidTo || 'empresa'}
-            options={PAYMENT_RECIPIENTS}
-            onChange={view.setPaidTo}
-            ariaLabel="A quién pagaron"
-          />
-          <p className="mt-1.5 text-xs text-muted-foreground">A veces pagan al vendedor.</p>
-        </FieldRow>
-      )}
-
-      {needsDigitalPayment(view.paymentMethod) && (
-        <FieldRow label="Constancia">
-          {view.paymentProof ? (
-            <div className="flex items-center gap-2">
-              <img src={view.paymentProof.dataUrl} alt="" className="size-10 rounded-md object-cover" />
-              <span className="min-w-0 flex-1 truncate text-sm">{view.paymentProof.name}</span>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                className="size-8 cursor-pointer"
-                aria-label="Quitar constancia"
-                onClick={() => view.setPaymentProof(null)}
-              >
-                <X />
-              </Button>
-            </div>
-          ) : (
-            <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-md border border-dashed border-border px-3 text-sm text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground">
-              <ImagePlus className="size-4" />
-              Foto opcional
-              <input
-                type="file"
-                accept="image/*"
-                className="sr-only"
-                onChange={(event) => view.attachProof(event.target.files?.[0])}
+    <StepPanel title="¿Cómo paga?" hint={`Total ${formatSaleMoney(view.totals.total)}`} icon={Wallet}>
+      <div className="grid gap-6 xl:grid-cols-2 xl:items-start">
+        <div className="space-y-6">
+        {dinsides ? (
+          <Question title="Cobro">
+            <div role="radiogroup" aria-label="Cobro" className="grid gap-2 sm:grid-cols-2 xl:grid-cols-1">
+              <OptionCard
+                selected={view.collectOnDelivery}
+                onSelect={() => view.setCollectOnDelivery(true)}
+                icon={<img src={dinsidesLogo} alt="" className="size-9 object-cover" />}
+                title="Cobrar al entregar"
+                description="Dinsides cobra en efectivo"
+                aside={formatSaleMoney(view.totals.total)}
               />
-            </label>
-          )}
-        </FieldRow>
-      )}
+              <OptionCard
+                selected={!view.collectOnDelivery}
+                onSelect={() => view.setCollectOnDelivery(false)}
+                icon={<Check className="size-4" />}
+                title="Ya pagó"
+                description="Yape, Plin, transferencia o efectivo"
+              />
+            </div>
+            {collect ? (
+              <p className="text-xs text-muted-foreground">
+                Productos {formatSaleMoney(view.totals.products)}
+                {view.totals.shipping > 0 ? ` + envío ${formatSaleMoney(view.totals.shipping)}` : ''}. La venta queda por cobrar hasta que Dinsides la entregue.
+              </p>
+            ) : null}
+          </Question>
+        ) : null}
+          {dinsides ? null : methodQuestion}
+        </div>
+        <div className="space-y-6">
+          {dinsides ? methodQuestion : null}
+        {!collect && view.paymentMethod === 'efectivo' && (
+          <Question title="¿Quién recibió el efectivo?">
+            <Input
+              id="received-by"
+              value={view.receivedBy}
+              onChange={(event) => view.setReceivedBy(event.target.value)}
+              placeholder="Nombre de quien recibió el dinero"
+              required
+              maxLength={200}
+            />
+          </Question>
+        )}
+
+        {!collect && needsDigitalPayment(view.paymentMethod) && (
+          <Question title="¿A quién le pagaron?" hint="A veces pagan al vendedor.">
+            <Choice
+              value={view.paidTo || 'empresa'}
+              options={PAYMENT_RECIPIENTS}
+              onChange={view.setPaidTo}
+              ariaLabel="A quién pagaron"
+            />
+                    </Question>
+        )}
+
+        {!collect && needsDigitalPayment(view.paymentMethod) && (
+          <Question title="Constancia" hint="Foto o captura del pago (opcional).">
+            {view.paymentProof ? (
+              <div className="flex items-center gap-2">
+                <img src={view.paymentProof.dataUrl} alt="" className="size-10 rounded-md object-cover" />
+                <span className="min-w-0 flex-1 truncate text-sm">{view.paymentProof.name}</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="size-8 cursor-pointer"
+                  aria-label="Quitar constancia"
+                  onClick={() => view.setPaymentProof(null)}
+                >
+                  <X />
+                </Button>
+              </div>
+            ) : (
+              <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-md border border-dashed border-border px-3 text-sm text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground">
+                <ImagePlus className="size-4" />
+                Foto opcional
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="sr-only"
+                  onChange={(event) => view.attachProof(event.target.files?.[0])}
+                />
+              </label>
+            )}
+          </Question>
+        )}
+        </div>
       </div>
     </StepPanel>
   );

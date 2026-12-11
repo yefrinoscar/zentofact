@@ -45,3 +45,11 @@ test('método de pago: registrado, luego proveedor, luego tarjeta solo en limbo.
   assert.equal(resolvedPaymentMethod({ channelCode: 'external', storeBrand: 'reset', metadata: {} }), null);
   assert.equal(resolvedPaymentMethod({ channelCode: 'manual', metadata: {} }), null);
 });
+
+test('venta con cobro contra entrega: el método se muestra como contra entrega', async () => {
+  const { resolvedPaymentMethod, isCollectOnDelivery } = await import('./store-channel.ts');
+  const order = { channelCode: 'manual', metadata: { paymentMethod: 'despues', collectOnDelivery: { carrier: 'dinsides', amount: 89.9 } } };
+  assert.equal(resolvedPaymentMethod(order), 'contra_entrega');
+  assert.equal(resolvedPaymentMethod({ channelCode: 'manual', metadata: { paymentMethod: 'despues' } }), 'despues');
+  assert.equal(isCollectOnDelivery({ carrier: 'dinsides', amount: 0 }), false);
+});

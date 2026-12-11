@@ -95,3 +95,39 @@ export function quoteDinsidesShipping(place?: PlaceLike | null): DinsidesQuote |
 export function dinsidesAmountInput(amount: number) {
   return Number.isInteger(amount) ? String(amount) : amount.toFixed(2);
 }
+
+const CALLAO_ZONES = new Set(['callao', 'bellavista', 'carmen de la legua reynoso', 'la perla', 'la punta', 'ventanilla', 'mi peru']);
+
+/**
+ * Destino a partir de una zona del mapa de cobertura: nombre, provincia y un
+ * punto dentro de la zona (para que la tarifa por punto caiga en la misma zona).
+ */
+export function dinsidesZonePlace(name: string) {
+  const row = DINSIDES_ZONES.find(([zone]) => zone === name);
+  if (!row) return null;
+  const ring = row[2][0];
+  let point: { lat: number; lng: number } | null = null;
+  const lngs = ring.map(([lng]) => lng);
+  const lats = ring.map(([, lat]) => lat);
+  const [minLng, maxLng, minLat, maxLat] = [Math.min(...lngs), Math.max(...lngs), Math.min(...lats), Math.max(...lats)];
+  const center = { lng: (minLng + maxLng) / 2, lat: (minLat + maxLat) / 2 };
+  if (dinsidesZoneAt(center.lat, center.lng)?.name === name) point = center;
+  for (let step = 1; !point && step <= 12; step += 1) {
+    for (let i = 1; !point && i < step * 2; i += 1) {
+      for (let j = 1; !point && j < step * 2; j += 1) {
+        const lng = minLng + ((maxLng - minLng) * i) / (step * 2);
+        const lat = minLat + ((maxLat - minLat) * j) / (step * 2);
+        if (dinsidesZoneAt(lat, lng)?.name === name) point = { lat, lng };
+      }
+    }
+  }
+  const province = CALLAO_ZONES.has(foldName(name)) ? 'Callao' : 'Lima';
+  return {
+    label: `${name}, ${province}`,
+    district: name,
+    province,
+    department: province === 'Callao' ? 'Callao' : 'Lima',
+    lat: point?.lat ?? center.lat,
+    lng: point?.lng ?? center.lng,
+  };
+}

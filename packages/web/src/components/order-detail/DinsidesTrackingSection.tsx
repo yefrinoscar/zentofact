@@ -4,6 +4,9 @@ import { CalendarClock, ExternalLink, Hash, Link2, Loader2, MapPin, Printer, Rec
 import api from '../../lib/api';
 import {
   canLinkDinsidesShipment,
+  dinsidesAutoError,
+  dinsidesScheduledAt,
+  dinsidesScheduleLabel,
   DINSIDES_STATE_LABELS,
   DINSIDES_TURNO_LABELS,
   dinsidesStateTone,
@@ -173,7 +176,8 @@ type LinkableOrder = Parameters<typeof canLinkDinsidesShipment>[0] & { id: numbe
 /**
  * «Asociar envío Dinsides» en el detalle del pedido: para envíos creados a mano
  * en el portal de Dinsides. Solo aparece si la empresa tiene Dinsides activo y
- * el pedido no tiene envío vigente; el servidor lee el envío y avanza el despacho.
+ * el pedido no tiene envío vigente; el servidor lee el envío y avanza el despacho
+ * de la tienda web (en una venta registrada solo guarda el estado).
  */
 export function DinsidesLinkSection({
   order,
@@ -193,8 +197,24 @@ export function DinsidesLinkSection({
       await onLinked(result);
     },
   });
+  const create = useMutation({
+    mutationFn: () => api.createDinsidesShipment(order.id),
+    onSuccess: async (result) => {
+      await onLinked({ ok: true, orderId: result.orderId, shipment: result.shipment, advanced: 0 } as DinsidesLinkResult);
+    },
+  });
   const companies = new Set((accounts || []).map((account) => account.companyId));
-  if (!canLinkDinsidesShipment(order, companies)) return null;
+  const scheduled = dinsidesScheduledAt(order);
+  if (scheduled) return (
+    <PropertySection id="order-dinsides" title="Envío Dinsides">
+      <PropertyRow icon={<Truck />} label="Estado">{dinsidesScheduleLabel(scheduled)}</PropertyRow>
+    </PropertySection>
+  );
+  const autoError = dinsidesAutoError(order);
+  if (!autoError && !canLinkDinsidesShipment(order, companies)) return null;
+  // Venta registrada con reparto Dinsides: el envío se crea desde aquí si no se creó al registrar.
+  const canLink = canLinkDinsidesShipment(order, companies);
+  const canCreate = canLink && order.channelCode === 'manual' && String(order.shipping?.carrier || '').toLowerCase() === 'dinsides';
 
   const close = () => {
     if (mutation.isPending) return;
@@ -212,12 +232,24 @@ export function DinsidesLinkSection({
       <PropertyRow icon={<Hash />} label="Código">
         <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
           <EmptyValue>Sin envío</EmptyValue>
-          <Button type="button" size="xs" variant="ghost" className="h-6 text-muted-foreground hover:text-foreground" onClick={() => setOpen(true)}>
+          {canCreate ? (
+            <Button type="button" size="xs" className="h-6" disabled={create.isPending} onClick={() => create.mutate()}>
+              {create.isPending ? <Loader2 className="animate-spin motion-reduce:animate-none" data-icon="inline-start" /> : <Truck data-icon="inline-start" />}
+              Crear envío Dinsides
+            </Button>
+          ) : null}
+          {canLink && <Button type="button" size="xs" variant="ghost" className="h-6 text-muted-foreground hover:text-foreground" onClick={() => setOpen(true)}>
             <Link2 data-icon="inline-start" />
             Asociar envío Dinsides
-          </Button>
+          </Button>}
         </span>
       </PropertyRow>
+      {autoError && !create.isError && <p className="px-2 text-sm text-destructive">{autoError}</p>}
+      {create.isError ? (
+        <p role="alert" className="px-2 text-sm text-destructive">
+          {create.error instanceof Error ? create.error.message : 'No se pudo crear el envío en Dinsides.'}
+        </p>
+      ) : null}
 
       <Dialog open={open} onOpenChange={(next) => (next ? setOpen(true) : close())}>
         <DialogContent className="sm:max-w-sm" showCloseButton={!mutation.isPending}>
@@ -225,7 +257,9 @@ export function DinsidesLinkSection({
             <DialogHeader>
               <DialogTitle>Asociar envío Dinsides</DialogTitle>
               <DialogDescription>
-                Para envíos creados en el portal de Dinsides. Zentofact lee su estado y actualiza el pedido {order.externalOrderNumber || order.id}.
+                {order.channelCode === 'manual'
+                  ? <>Para envíos creados en el portal de Dinsides. Zentofact lee su estado y lo muestra en la venta {order.externalOrderNumber || order.id}.</>
+                  : <>Para envíos creados en el portal de Dinsides. Zentofact lee su estado y actualiza el pedido {order.externalOrderNumber || order.id}.</>}
               </DialogDescription>
             </DialogHeader>
             <div className="grid gap-1.5">
