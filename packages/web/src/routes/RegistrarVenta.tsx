@@ -1,4 +1,5 @@
-import { OrderDateDialog } from '../components/OrderDateDialog';
+import { displayOrderDate, OrderDateDialog } from '../components/OrderDateDialog';
+import { OrderRegistrationDatePicker } from '../components/OrderRegistrationDatePicker';
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -60,7 +61,8 @@ import {
 } from '../lib/shalom-label';
 import { useOperatorSnackbar } from '../components/OperatorSnackbar';
 import { Button } from '../components/ui/button';
-import { ClienteStep, EntregaStep, PagoStep, ProductosStep } from './registrar-venta/steps';
+import { Label } from '../components/ui/label';
+import { ClienteStep, EntregaStep, PagoStep, ProductosStep, VendedorStep } from './registrar-venta/steps';
 import { NewSalespersonDialog } from './registrar-venta/NewSalespersonDialog';
 import { ResumenStep } from './registrar-venta/resumen';
 import { FieldHint, SaleStepper, type StepState } from './registrar-venta/widgets';
@@ -78,7 +80,7 @@ export default function RegistrarVenta() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { showSnackbar } = useOperatorSnackbar();
-  const { can, isAdmin, user } = usePermissions();
+  const { can, isAdmin, user, loading: permissionsLoading } = usePermissions();
   const [searchParams] = useSearchParams();
   const afterSavePath = saleReturnPath(searchParams.get('from'), can('order_management'));
 
@@ -115,11 +117,16 @@ export default function RegistrarVenta() {
   const [paymentProof, setPaymentProof] = useState<PaymentProof | null>(null);
   const [creating, setCreating] = useState(false);
   const [orderDate, setOrderDate] = useState(limaTodayKey);
+  const registrationDate = isAdmin ? orderDate : limaTodayKey();
   const [dateConfirmationOpen, setDateConfirmationOpen] = useState(false);
 
-  const [stepId, setStepId] = useState<SaleStepId>('productos');
+  const [requestedStepId, setRequestedStepId] = useState<SaleStepId | null>(null);
   const [reachedIndex, setReachedIndex] = useState(0);
   const [stepError, setStepError] = useState('');
+  const salespersonOnly = isSalespersonOnly(user);
+  const steps = salespersonOnly ? SALE_STEPS.filter((step) => step.id !== 'vendedor') : SALE_STEPS;
+  const stepIndex = Math.max(0, steps.findIndex(({ id }) => id === requestedStepId));
+  const stepId = steps[stepIndex].id;
 
   useEffect(() => {
     api.listOrderChannelAccounts({ active: true }).then((accountRows) => {
@@ -143,7 +150,7 @@ export default function RegistrarVenta() {
       sortDir: 'desc',
       limit: 12,
     }),
-    enabled: stepId === 'productos',
+    enabled: !permissionsLoading && stepId === 'productos',
     staleTime: 15_000,
     placeholderData: (previous) => previous,
   });
@@ -154,11 +161,10 @@ export default function RegistrarVenta() {
     staleTime: 30_000,
   });
   const fleetConfig = fleetQuery.data;
-  const salespersonOnly = isSalespersonOnly(user);
   const salespeopleQuery = useQuery({
     queryKey: ['active-salespeople'],
     queryFn: api.listActiveSalespeople,
-    enabled: !salespersonOnly,
+    enabled: !permissionsLoading && !salespersonOnly,
     staleTime: 30_000,
   });
   const salespeople = (salespeopleQuery.data || []) satisfies SalespersonOption[];
@@ -230,7 +236,6 @@ export default function RegistrarVenta() {
     fiscalAddress,
   };
 
-  const stepIndex = SALE_STEPS.findIndex((step) => step.id === stepId);
   const isLastStep = stepId === 'resumen';
   const blockingStep = firstInvalidSaleStep(saleInput, fleetConfig);
   const blockingMessage = blockingStep ? validateSaleStep(blockingStep, saleInput, fleetConfig) : null;
@@ -246,10 +251,12 @@ export default function RegistrarVenta() {
   };
 
   const goToStep = (next: SaleStepId, error = '') => {
+    const nextIndex = steps.findIndex((step) => step.id === next);
+    if (nextIndex === -1) return;
     if (next === 'entrega') applySuggestedCarrier(dropoffPlace);
     setStepError(error);
-    setStepId(next);
-    setReachedIndex((current) => Math.max(current, SALE_STEPS.findIndex((step) => step.id === next)));
+    setRequestedStepId(next);
+    setReachedIndex((current) => Math.max(current, nextIndex));
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -257,20 +264,23 @@ export default function RegistrarVenta() {
     const error = validateSaleStep(stepId, saleInput, fleetConfig);
     if (error) {
       setStepError(error);
+      if (stepId === 'vendedor') {
+        document.getElementById('sale-salesperson-heading')?.focus();
+      }
       return;
     }
-    const next = SALE_STEPS[stepIndex + 1];
+    const next = steps[stepIndex + 1];
     if (next) goToStep(next.id);
   };
 
   const goBack = () => {
-    const previous = SALE_STEPS[stepIndex - 1];
+    const previous = steps[stepIndex - 1];
     if (previous) goToStep(previous.id);
   };
 
   const stepStateOf = (id: SaleStepId): StepState => {
     if (id === stepId) return 'current';
-    if (SALE_STEPS.findIndex((step) => step.id === id) > reachedIndex) return 'pending';
+    if (steps.findIndex((step) => step.id === id) > reachedIndex) return 'pending';
     return validateSaleStep(id, saleInput, fleetConfig) ? 'invalid' : 'done';
   };
 
@@ -458,9 +468,6 @@ export default function RegistrarVenta() {
   }
 
   const view: SaleFormView = {
-    isAdmin,
-    orderDate,
-    setOrderDate,
     showSalespersonSelector: !salespersonOnly,
     salespeople,
     salespeopleLoading: salespeopleQuery.isPending,
@@ -468,9 +475,9 @@ export default function RegistrarVenta() {
       ? humanizeSaleError(
         salespeopleQuery.error instanceof Error
           ? salespeopleQuery.error.message
-          : 'No se pudieron cargar las vendedoras.',
+          : 'No se pudieron cargar los vendedores.',
       )
-      : (!salespeopleQuery.isPending && salespeople.length === 0 ? 'No hay vendedoras activas.' : ''),
+      : (!salespeopleQuery.isPending && salespeople.length === 0 ? 'No hay vendedores activos.' : ''),
     salespersonId,
     setSalespersonId: (value) => {
       setSelectedSalespersonId(value);
@@ -594,6 +601,10 @@ export default function RegistrarVenta() {
     navigate,
   };
 
+  if (permissionsLoading) {
+    return <p role="status" className="mx-auto max-w-3xl px-4 py-6 text-sm text-muted-foreground">Cargando formulario…</p>;
+  }
+
   return (
     <>
       {dateConfirmationOpen && (
@@ -620,21 +631,36 @@ export default function RegistrarVenta() {
       className="mx-auto max-w-3xl pb-[calc(7rem+env(safe-area-inset-bottom))] sm:pb-4 xl:max-w-6xl"
     >
       <div className="space-y-3">
-        <div className="flex items-center gap-2">
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
           <Button
             type="button"
             variant="ghost"
-            className="-ml-2 h-9 shrink-0 cursor-pointer px-2 text-muted-foreground hover:text-foreground"
+            className="-ml-2 h-9 cursor-pointer justify-self-start px-2 text-muted-foreground hover:text-foreground"
             onClick={() => navigate(afterSavePath)}
           >
             <ArrowLeft /> Volver
           </Button>
-          <p className="ml-auto text-xs text-muted-foreground tabular-nums">
-            Paso {stepIndex + 1} de {SALE_STEPS.length}
+          <div className="col-span-2 row-start-2 flex flex-wrap items-center gap-x-2 gap-y-1.5 sm:col-span-1 sm:col-start-2 sm:row-start-1">
+            {isAdmin ? (
+              <>
+                <Label htmlFor="order-date" className="text-xs text-muted-foreground">Fecha de registro</Label>
+                <div className="min-w-0 max-w-full">
+                  <OrderRegistrationDatePicker id="order-date" value={orderDate} onChange={setOrderDate} />
+                </div>
+              </>
+            ) : (
+              <>
+                <span className="text-xs text-muted-foreground">Fecha de registro</span>
+                <time dateTime={registrationDate} className="text-sm font-medium">{displayOrderDate(registrationDate)}</time>
+              </>
+            )}
+          </div>
+          <p className="col-start-2 row-start-1 text-xs text-muted-foreground tabular-nums sm:col-start-3">
+            Paso {stepIndex + 1} de {steps.length}
           </p>
         </div>
 
-        <SaleStepper steps={SALE_STEPS} current={stepId} stateOf={stepStateOf} onSelect={goToStep} />
+        <SaleStepper steps={steps} current={stepId} stateOf={stepStateOf} onSelect={goToStep} />
 
         {setupError && (
           <p className="rounded-md bg-destructive/5 px-3 py-2.5 text-sm font-medium text-destructive ring-1 ring-destructive/20">
@@ -643,6 +669,7 @@ export default function RegistrarVenta() {
         )}
 
         {stepId === 'cliente' && <ClienteStep view={view} />}
+        {stepId === 'vendedor' && <VendedorStep view={view} selectionError={stepError} />}
         {stepId === 'productos' && <ProductosStep view={view} />}
         {stepId === 'entrega' && <EntregaStep view={view} />}
         {stepId === 'pago' && <PagoStep view={view} />}
@@ -650,7 +677,7 @@ export default function RegistrarVenta() {
           <ResumenStep view={view} blockingMessage={blockingMessage} blockingStep={blockingStep} />
         )}
 
-        {stepError ? (
+        {stepError && stepId !== 'vendedor' ? (
           <p className="rounded-md bg-destructive/5 px-3 py-2.5 text-sm font-medium text-destructive ring-1 ring-destructive/20">
             {stepError}
           </p>
