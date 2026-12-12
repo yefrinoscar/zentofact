@@ -445,6 +445,19 @@ function timelineOf(shipment) {
   return Array.isArray(shipment?.estados) ? shipment.estados : [];
 }
 
+/**
+ * Resumen del envío anterior para `historial`. Si se anuló en Dinsides antes de
+ * que la sincronización guardara `anuladoEn`, usa la hora de su paso «anulado».
+ */
+function historyEntry(previous) {
+  let anuladoEn = previous.anuladoEn || null;
+  if (!anuladoEn && previous.estado === 'anulado') {
+    const step = [...timelineOf(previous)].reverse().find((item) => item?.estado === 'anulado' && item.en);
+    anuladoEn = step?.en || previous.estadoEn || null;
+  }
+  return { codigo: previous.codigo, estado: previous.estado, anuladoEn };
+}
+
 async function recordEvent(db, orderId, eventType, idempotencyKey, actor, payload) {
   await db.query(
     `insert into order_events (order_id, event_type, source, actor_user_id, idempotency_key, previous_values, new_values, payload)
@@ -513,7 +526,7 @@ async function createShipmentWithLock(db, orderId, input, deps) {
     adoptado: adopted || undefined,
     creadoEn: now,
     creadoPor: input.actor || null,
-    historial: previous ? [...history, { codigo: previous.codigo, estado: previous.estado, anuladoEn: previous.anuladoEn || null }] : history,
+    historial: previous ? [...history, historyEntry(previous)] : history,
   };
   // La línea de tiempo empieza de cero con cada envío; el anterior queda en `historial`.
   shipment.estados = [timelineEntry(shipment.estado, now, 'zentofact')];
@@ -746,7 +759,7 @@ export async function linkDinsidesShipment(input = {}, deps = {}) {
       trackingUrl,
       intento: nextAttempt(order),
       historial: previous && previous.codigo !== codigo
-        ? [...history, { codigo: previous.codigo, estado: previous.estado, anuladoEn: previous.anuladoEn || null }]
+        ? [...history, historyEntry(previous)]
         : history,
     };
     await db.query(
@@ -902,6 +915,12 @@ export async function applyDinsidesState(db, order, estado, fuente, deps = {}, {
   const cash = shipment.cobro?.metodo === 'efectivo' ? Number(shipment.cobro.monto) : 0;
   const payment = delivered && cash > 0;
   const applyState = estado !== shipment.estado;
+  // Anulado del lado de Dinsides: guarda cuándo (su hora real) y que vino de Dinsides,
+  // como hace la anulación desde Zentofact; sin motivo, que la lista no lo trae.
+  const cancelled = estado === 'anulado' && !shipment.anuladoEn
+    ? { anuladoEn: estadoEn, ...(fuente === 'dinsides' && !shipment.anuladoPor ? { anuladoPor: 'Dinsides' } : {}) }
+    : {};
+  const patch = applyState ? { estado, estadoEn, ...cancelled } : {};
   const nextFulfillment = delivered ? 'delivered'
     : order.channel_code === 'manual' && estado === 'en_ruta' ? 'shipped' : null;
   const { rows, rowCount } = await db.query(
@@ -942,7 +961,7 @@ export async function applyDinsidesState(db, order, estado, fuente, deps = {}, {
      )
      select fulfillment_status from updated`,
     [
-      order.id, JSON.stringify(applyState ? { estado, estadoEn } : {}), JSON.stringify(applyState ? entries : []),
+      order.id, JSON.stringify(patch), JSON.stringify(applyState ? entries : []),
       shipment.codigo, payment, estadoEn, cash, nextFulfillment, shipment.estado,
     ],
   );
@@ -976,7 +995,7 @@ export async function applyDinsidesState(db, order, estado, fuente, deps = {}, {
     }
   }
   return {
-    shipment: applyState ? { ...shipment, estado, estadoEn, estados: [...timelineOf(shipment), ...entries] } : shipment,
+    shipment: applyState ? { ...shipment, ...patch, estados: [...timelineOf(shipment), ...entries] } : shipment,
     advanced,
     fulfillmentStatus,
   };
