@@ -318,7 +318,6 @@ export default function UsersPage() {
           permissions: payload.permissions,
           rolePermissions: payload.rolePermissions,
           active: payload.active,
-          commissionPercent: payload.commissionPercent,
         });
       }
       closeEditor();
@@ -770,7 +769,7 @@ export default function UsersPage() {
               )}
             </div>
 
-            {form.roles.includes('vendedor') && (
+            {editing && form.roles.includes('vendedor') && (
               <div className="grid gap-2">
                 <Label htmlFor="user-commission">Comisión %</Label>
                 <Input

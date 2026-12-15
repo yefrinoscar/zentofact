@@ -418,7 +418,7 @@ const apiHttp = {
     permissions: string[];
     rolePermissions?: Record<string, string[] | string | null>;
     active: boolean;
-    commissionPercent: number;
+    commissionPercent?: number;
   }) => req<{ id: string; name: string; email: string }>('/users', { method: 'POST', body: JSON.stringify(data) }),
   updateUser: (id: string, data: any) => req(`/users/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   deleteUser: (id: string) => req(`/users/${id}`, { method: 'DELETE' }),
