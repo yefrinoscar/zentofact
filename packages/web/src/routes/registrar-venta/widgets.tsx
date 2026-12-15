@@ -39,7 +39,7 @@ export function SaleStepper<T extends string>({
   onSelect: (id: T) => void;
 }) {
   return (
-    <nav aria-label="Pasos de la venta" className="rounded-md border border-border bg-card px-2 py-2 sm:px-3">
+    <nav aria-label="Pasos de la venta" className="@container rounded-md border border-border bg-card px-2 py-2 sm:px-3">
       <ol className="flex items-center">
         {steps.map((step, index) => {
           const state = stateOf(step.id);
@@ -47,12 +47,12 @@ export function SaleStepper<T extends string>({
           // El tramo se pinta cuando el paso anterior ya quedó atrás.
           const filled = stateOf(steps[index - 1]?.id) !== 'pending' && state !== 'pending';
           return (
-            <li key={step.id} className={cn('flex min-w-0 items-center', index > 0 && 'flex-1')}>
+            <li key={step.id} className={cn('flex min-w-0 items-center', index > 0 && 'flex-auto')}>
               {index > 0 ? (
                 <span
                   aria-hidden="true"
                   className={cn(
-                    'mx-1 h-0.5 min-w-2 flex-1 rounded-full sm:mx-2',
+                    'mx-0.5 h-0.5 min-w-1 flex-1 rounded-full @min-[46rem]:mx-2 @min-[46rem]:min-w-2',
                     filled ? 'bg-emerald-500/40' : 'bg-border',
                   )}
                 />
@@ -60,22 +60,24 @@ export function SaleStepper<T extends string>({
               <button
                 type="button"
                 disabled={!reachable}
+                aria-label={step.label}
                 aria-current={state === 'current' ? 'step' : undefined}
                 onClick={() => onSelect(step.id)}
                 className={cn(
-                  'flex h-10 shrink-0 items-center gap-2 rounded-md px-2 text-sm transition-colors',
+                  'flex h-10 min-w-0 items-center gap-1 rounded-md px-1 text-sm transition-colors @min-[46rem]:gap-2 @min-[46rem]:px-2',
                   reachable ? 'cursor-pointer hover:bg-muted/60' : 'cursor-default',
                 )}
               >
                 <span
+                  aria-hidden="true"
                   className={cn(
-                    'grid size-7 shrink-0 place-items-center rounded-full text-[11px] font-semibold tabular-nums transition-colors',
+                    'grid size-6 shrink-0 place-items-center rounded-full text-[11px] font-semibold tabular-nums transition-colors @min-[46rem]:size-7',
                     STEP_BADGE[state],
                   )}
                 >
                   {state === 'done' ? <Check className="size-3.5" strokeWidth={3} /> : index + 1}
                 </span>
-                <span className={cn('truncate', STEP_LABEL[state], state !== 'current' && 'hidden sm:inline')}>
+                <span className={cn('truncate', STEP_LABEL[state], state !== 'current' && 'hidden @min-[46rem]:inline')}>
                   {step.label}
                 </span>
               </button>

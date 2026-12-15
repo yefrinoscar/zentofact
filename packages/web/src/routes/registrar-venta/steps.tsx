@@ -1,10 +1,8 @@
-import { OrderRegistrationDatePicker } from '../../components/OrderRegistrationDatePicker';
 import { useState, type ReactNode } from 'react';
 import {
   ArrowLeftRight,
   Banknote,
   Check,
-  ChevronDown,
   Clock,
   Copy,
   ExternalLink,
@@ -390,115 +388,137 @@ export function CourierTag({ carrier, className }: { carrier: string | null; cla
   );
 }
 
-function SalespersonPicker({ view }: { view: SaleFormView }) {
-  const [open, setOpen] = useState(false);
+function SalespersonPicker({ view, selectionError }: { view: SaleFormView; selectionError?: string }) {
   const [search, setSearch] = useState('');
+  const [showAllOnMobile, setShowAllOnMobile] = useState(false);
   const normalize = (value: string) => value.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('es').trim();
-  const query = normalize(search);
   const selected = view.salespeople.find((salesperson) => salesperson.id === view.salespersonId);
-  const matches = view.salespeople.filter((salesperson) => normalize(salesperson.name).includes(query));
-
-  const selectSalesperson = (id: string) => {
-    view.setSalespersonId(id);
-    setOpen(false);
-    setSearch('');
-  };
+  const searchable = view.salespeople.length > 3;
+  const query = searchable ? normalize(search) : '';
+  const matches = query
+    ? view.salespeople.filter((salesperson) => normalize(salesperson.name).includes(query))
+    : view.salespeople;
+  const error = view.salespeopleError || selectionError;
 
   return (
-    <Popover open={open} onOpenChange={(nextOpen) => {
-      setOpen(nextOpen);
-      if (!nextOpen) setSearch('');
-    }}>
-      <PopoverTrigger asChild>
-        <Button
-          id="salesperson-id"
-          type="button"
-          variant="outline"
-          disabled={view.salespeopleLoading}
-          aria-labelledby="salesperson-label salesperson-value"
-          aria-describedby={view.salespeopleError ? 'salesperson-error' : undefined}
-          aria-invalid={view.salespeopleError ? true : undefined}
-          className="h-10 min-w-0 flex-1 justify-start rounded-md font-normal sm:w-64 sm:flex-none"
-        >
-          <User className="size-4 text-muted-foreground" aria-hidden="true" />
-          <span id="salesperson-value" className="min-w-0 flex-1 truncate text-left">
-            {selected?.name || (view.salespeopleLoading ? 'Cargando…' : 'Elige vendedor')}
-          </span>
-          <ChevronDown className="size-4 text-muted-foreground" aria-hidden="true" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent
-        align="start"
-        aria-labelledby="salesperson-label"
-        className="max-h-(--radix-popover-content-available-height) w-80 max-w-[calc(100vw-2rem)] gap-2 rounded-md p-2"
-      >
-        <div className="relative shrink-0">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+    <div className="@container min-w-0 space-y-3">
+      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+        <div className="min-w-0">
+          <h2 id="sale-salesperson-heading" tabIndex={-1} className="scroll-mt-6 text-sm font-semibold">
+            ¿Quién hizo la venta?
+          </h2>
+          <p className="mt-0.5 wrap-break-word text-xs text-muted-foreground">
+            {selected ? <>Asignada a <span className="font-medium text-foreground">{selected.name}</span></> : 'Elige al vendedor de esta venta.'}
+          </p>
+        </div>
+        {view.canCreateSalesperson ? (
+          <Button type="button" variant="ghost" size="sm" onClick={view.openSalespersonCreator} className="cursor-pointer">
+            <UserPlus /> Nuevo vendedor
+          </Button>
+        ) : null}
+      </div>
+
+      {searchable ? (
+        <div className="relative sm:max-w-80">
+          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
           <Input
             aria-label="Buscar vendedor por nombre"
-            placeholder="Buscar por nombre"
+            placeholder="Buscar vendedor"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
             onKeyDown={(event) => {
               if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
               event.preventDefault();
-              if (matches.length === 1) selectSalesperson(matches[0].id);
+              if (matches.length === 1) view.setSalespersonId(matches[0].id);
             }}
             autoComplete="off"
-            className="h-10 pl-8"
+            className="h-10 pr-10 pl-9"
           />
+          {search ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Limpiar búsqueda de vendedores"
+              className="absolute top-1 right-1 cursor-pointer text-muted-foreground"
+              onClick={() => setSearch('')}
+            >
+              <X />
+            </Button>
+          ) : null}
         </div>
-        {matches.length ? (
-          <ul className="min-h-0 max-h-64 space-y-0.5 overflow-y-auto">
-            {matches.map((salesperson) => (
-              <li key={salesperson.id} className="p-0.5">
-                <button
-                  type="button"
-                  aria-pressed={salesperson.id === view.salespersonId}
-                  className="flex min-h-10 w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring aria-pressed:bg-primary/5"
-                  onClick={() => selectSalesperson(salesperson.id)}
+      ) : null}
+
+      {error ? <p id="sale-salesperson-error" role="alert" className="text-xs text-destructive">{error}</p> : null}
+
+      {view.salespeopleLoading ? (
+        <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> Cargando vendedores…
+        </p>
+      ) : matches.length ? (
+        <fieldset
+          id="sale-salesperson-options"
+          aria-labelledby="sale-salesperson-heading"
+          aria-describedby={error ? 'sale-salesperson-error' : undefined}
+          className="min-w-0"
+        >
+          <div className="grid max-h-48 auto-rows-max grid-cols-1 gap-2 overflow-y-auto p-0.5 @min-[23rem]:grid-cols-2 @min-[35rem]:grid-cols-3">
+            {matches.map((salesperson, index) => {
+              const initials = salesperson.name.trim().split(/\s+/).slice(0, 2)
+                .map((part) => Array.from(part)[0]).join('').toLocaleUpperCase('es');
+              return (
+                <label
+                  key={salesperson.id}
+                  className={cn(
+                    'flex min-h-12 min-w-0 cursor-pointer items-center gap-2.5 rounded-md border border-border px-2.5 py-1.5 hover:bg-muted/50 has-checked:border-primary has-checked:bg-primary/5 has-focus-visible:ring-2 has-focus-visible:ring-ring',
+                    !query && !showAllOnMobile && index >= 3 && 'max-sm:hidden',
+                  )}
                 >
-                  <span className="min-w-0 flex-1 wrap-break-word">{salesperson.name}</span>
-                  {salesperson.id === view.salespersonId ? <Check className="size-4 shrink-0 text-primary" aria-hidden="true" /> : null}
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p role="status" className="px-2 py-2 text-sm text-muted-foreground">
-            {view.salespeople.length ? 'No se encontraron vendedores.' : 'No hay vendedores disponibles.'}
-          </p>
-        )}
-      </PopoverContent>
-    </Popover>
+                  <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-full bg-muted text-xs font-semibold text-muted-foreground">
+                    {initials}
+                  </span>
+                  <span className="min-w-0 flex-1 wrap-break-word text-sm font-medium leading-tight">{salesperson.name}</span>
+                  <input
+                    type="radio"
+                    name="sale-salesperson"
+                    value={salesperson.id}
+                    checked={salesperson.id === view.salespersonId}
+                    onChange={() => view.setSalespersonId(salesperson.id)}
+                    className="size-4 shrink-0 cursor-pointer accent-primary"
+                  />
+                </label>
+              );
+            })}
+          </div>
+        </fieldset>
+      ) : query ? (
+        <p role="status" className="text-sm text-muted-foreground">No se encontraron vendedores.</p>
+      ) : null}
+      {!query && searchable && !view.salespeopleLoading ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-controls="sale-salesperson-options"
+          aria-expanded={showAllOnMobile}
+          className="h-9 cursor-pointer text-primary sm:hidden"
+          onClick={() => setShowAllOnMobile(!showAllOnMobile)}
+        >
+          {showAllOnMobile ? 'Ver menos' : `Ver todos los vendedores (${view.salespeople.length})`}
+        </Button>
+      ) : null}
+    </div>
   );
 }
 
-function SellerBar({ view }: { view: SaleFormView }) {
-  if (!view.isAdmin && !view.showSalespersonSelector) return null;
+export function VendedorStep({ view, selectionError }: { view: SaleFormView; selectionError?: string }) {
   return (
-    <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
-      {view.showSalespersonSelector ? (
-        <div className="w-full min-w-0 space-y-1.5 sm:w-auto">
-          <Label id="salesperson-label" htmlFor="salesperson-id" className="text-xs">Vendedor</Label>
-          <div className="flex items-center gap-2">
-            <SalespersonPicker view={view} />
-            {view.canCreateSalesperson ? (
-              <Button type="button" variant="ghost" size="sm" className="h-10 shrink-0 cursor-pointer text-muted-foreground" aria-label="Agregar vendedor" onClick={view.openSalespersonCreator}>
-                <UserPlus /> Agregar
-              </Button>
-            ) : null}
-          </div>
-          {view.salespeopleError ? <p id="salesperson-error" className="text-xs text-destructive">{view.salespeopleError}</p> : null}
-        </div>
-      ) : null}
-      {view.isAdmin ? (
-        <div className="space-y-1.5 sm:ml-auto">
-          <Label htmlFor="order-date" className="text-xs">Fecha de registro</Label>
-          <OrderRegistrationDatePicker id="order-date" value={view.orderDate} onChange={view.setOrderDate} />
-        </div>
-      ) : null}
-    </div>
+    <section
+      aria-labelledby="sale-salesperson-heading"
+      className="rounded-md border border-border bg-card px-4 py-4 sm:px-5"
+    >
+      <SalespersonPicker view={view} selectionError={selectionError} />
+    </section>
   );
 }
 
@@ -572,10 +592,7 @@ export function ProductosStep({ view }: { view: SaleFormView }) {
   const results = view.productResults;
   return (
     <StepPanel title="¿Qué lleva?" hint="Busca y agrega los productos." icon={Package}>
-      <div className="space-y-4">
-        <SellerBar view={view} />
-
-        <div className="grid gap-6 xl:grid-cols-2 xl:items-start">
+      <div className="grid gap-6 xl:grid-cols-2 xl:items-start">
         <div>
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -699,7 +716,6 @@ export function ProductosStep({ view }: { view: SaleFormView }) {
             <p className="text-xs text-muted-foreground">Toca un producto de la lista para agregarlo.</p>
           </div>
         )}
-        </div>
       </div>
     </StepPanel>
   );

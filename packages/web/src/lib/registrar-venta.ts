@@ -52,6 +52,7 @@ export const BOLETA_IDENTITIES = [
  * cómo se cobra y qué se registra.
  */
 export const SALE_STEPS = [
+  { id: 'vendedor', label: 'Vendedor' },
   { id: 'productos', label: 'Productos' },
   { id: 'entrega', label: 'Entrega' },
   { id: 'cliente', label: 'Destinatario' },
@@ -331,7 +332,7 @@ export function recipientRequirements(input: Pick<ManualSaleInput, 'delivery' | 
 }
 
 function validateSeller(input: ManualSaleInput) {
-  if (!String(input.salespersonId || '').trim()) return 'Elige la vendedora.';
+  if (!String(input.salespersonId || '').trim()) return 'Elige un vendedor.';
   return null;
 }
 
@@ -429,14 +430,15 @@ export function validateManualSale(input: ManualSaleInput, fleetConfig?: Paramet
     ?? validatePayment(input);
 }
 
-/** Lo que bloquea un paso del stepper. `pago` no exige nada: el método siempre trae un valor. */
+/** Valida los campos que corresponden al paso actual. */
 export function validateSaleStep(
   step: SaleStepId,
   input: ManualSaleInput,
   fleetConfig?: Parameters<typeof quoteOwnFleetShipping>[1],
 ) {
+  if (step === 'vendedor') return validateSeller(input);
   if (step === 'cliente') return validateCustomer(input) ?? validateDocumentRequest(input);
-  if (step === 'productos') return validateSeller(input) ?? validateSaleLines(input);
+  if (step === 'productos') return validateSaleLines(input);
   if (step === 'entrega') return validateDelivery(input, fleetConfig);
   if (step === 'pago') return validatePayment(input);
   return validateManualSale(input, fleetConfig);

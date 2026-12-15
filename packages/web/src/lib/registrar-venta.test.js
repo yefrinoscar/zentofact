@@ -353,7 +353,7 @@ test('validateManualSale permite recojo sin repartidor ni mapa', () => {
 });
 
 test('validateManualSale exige vendedora para atribuir la venta', () => {
-  assert.equal(validateManualSale(validSale({ salespersonId: '' })), 'Elige la vendedora.');
+  assert.equal(validateManualSale(validSale({ salespersonId: '' })), 'Elige un vendedor.');
 });
 
 test('buildManualSaleOrderPayload incluye fecha de entrega y promisedShippingAt', () => {
@@ -502,8 +502,9 @@ test('regresión: el modal de productos muestra stock aunque sea cero', () => {
   assert.notEqual(formatProductStock({ id: 1, mainSku: 'A', name: 'X', available: 3 }), '');
 });
 
-test('el stepper recorre productos, entrega, destinatario, cobro y resumen', () => {
+test('el flujo con asignación empieza por el vendedor', () => {
   assert.deepEqual(SALE_STEPS.map((step) => step.id), [
+    'vendedor',
     'productos',
     'entrega',
     'cliente',
@@ -513,8 +514,13 @@ test('el stepper recorre productos, entrega, destinatario, cobro y resumen', () 
 });
 
 test('cada paso solo bloquea por sus propios campos', () => {
+  const sinVendedor = validSale({ salespersonId: '' });
+  assert.equal(validateSaleStep('vendedor', sinVendedor), 'Elige un vendedor.');
+  assert.equal(validateSaleStep('productos', sinVendedor), null);
+
   // Faltan productos: el paso Cliente igual deja avanzar.
   const sinProductos = validSale({ lines: [] });
+  assert.equal(validateSaleStep('vendedor', sinProductos), null);
   assert.equal(validateSaleStep('cliente', sinProductos), null);
   assert.equal(validateSaleStep('productos', sinProductos), 'Agrega al menos un producto.');
 
@@ -568,6 +574,7 @@ test('el resumen valida la venta completa antes de registrar', () => {
 
 test('firstInvalidSaleStep devuelve el primer paso del recorrido que falta', () => {
   assert.equal(firstInvalidSaleStep(validSale()), null);
+  assert.equal(firstInvalidSaleStep(validSale({ salespersonId: '', lines: [] })), 'vendedor');
   assert.equal(firstInvalidSaleStep(validSale({ customerName: '' })), null);
   assert.equal(firstInvalidSaleStep(validSale({ customerPhone: '' })), null);
   assert.equal(firstInvalidSaleStep(validSale({ lines: [] })), 'productos');

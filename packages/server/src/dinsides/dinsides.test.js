@@ -17,6 +17,7 @@ import {
   stepsForState,
 } from './shipment.js';
 import {
+  applyDinsidesState,
   cancelDinsidesShipment,
   createDinsidesShipment,
   dinsidesTrackingUrl,
@@ -571,6 +572,61 @@ test('línea de tiempo: si el detalle falla, la sincronización usa la hora de l
   });
   await syncDinsidesStatuses({ db, createClient, env: ENV, now: () => NOW, markStep: async () => ({}) });
   assert.deepEqual(JSON.parse(stateUpdates(db)[0].params[2]), [{ estado: 'en_ruta', en: NOW_ISO, fuente: 'dinsides' }]);
+});
+
+test('anulado en Dinsides: la sincronización guarda anuladoEn con la hora real de Dinsides', async () => {
+  const orders = [{ id: 1, fulfillment_status: 'ready_to_ship', metadata: { dinsides: { codigo: 'HJJD7G', estado: 'registrado', estados: [{ estado: 'registrado', en: '2026-12-11T09:00:00-05:00', fuente: 'zentofact' }] } } }];
+  const db = fakeDb({ account: accountDbRow({ mode: 'live' }), orders });
+  const { createClient } = fakeClient({
+    listarEnvios: async () => ({ datos: [{ codigo: 'HJJD7G', estado: 'anulado' }], siguiente_cursor: null }),
+    consultarEnvio: async () => remoteShipment({
+      estado: 'anulado',
+      linea_de_tiempo: [
+        { estado: 'registrado', fecha: '2026-12-11T09:00:00-05:00' },
+        { estado: 'anulado', fecha: '2026-12-11T17:19:58-05:00' },
+      ],
+    }),
+  });
+  await syncDinsidesStatuses({ db, createClient, env: ENV, now: () => NOW, markStep: async () => ({}) });
+  const [update] = stateUpdates(db);
+  assert.deepEqual(JSON.parse(update.params[1]), {
+    estado: 'anulado',
+    estadoEn: '2026-12-11T17:19:58-05:00',
+    anuladoEn: '2026-12-11T17:19:58-05:00',
+    anuladoPor: 'Dinsides',
+  });
+});
+
+test('anulado en Dinsides: applyDinsidesState no pisa un anuladoEn existente y lo refleja en el envío', async () => {
+  const order = { id: 1, channel_code: 'manual', fulfillment_status: 'ready_to_ship', metadata: { dinsides: { codigo: 'HJJD7G', estado: 'registrado' } } };
+  const db = fakeDb();
+  const result = await applyDinsidesState(db, order, 'anulado', 'dinsides', { now: () => NOW }, {
+    remoteTimeline: [{ estado: 'anulado', fecha: '2026-12-11T17:19:58-05:00' }],
+  });
+  assert.equal(result.shipment.anuladoEn, '2026-12-11T17:19:58-05:00');
+  assert.equal(result.shipment.anuladoPor, 'Dinsides');
+  const kept = { ...order, metadata: { dinsides: { ...order.metadata.dinsides, anuladoEn: '2026-12-11T17:00:00.000Z', anuladoPor: 'ana' } } };
+  const again = await applyDinsidesState(fakeDb(), kept, 'anulado', 'dinsides', { now: () => NOW });
+  assert.equal(again.shipment.anuladoEn, '2026-12-11T17:00:00.000Z');
+  assert.equal(again.shipment.anuladoPor, 'ana');
+});
+
+test('historial: un envío anulado por la sincronización sin anuladoEn guarda la hora de su paso anulado', async () => {
+  const order = storeOrder({
+    metadata: { dinsides: {
+      codigo: 'HJJD7G', estado: 'anulado', intento: 0, estadoEn: '2026-12-11T22:20:05.000Z',
+      estados: [
+        { estado: 'registrado', en: '2026-12-11T09:00:00-05:00', fuente: 'zentofact' },
+        { estado: 'anulado', en: '2026-12-11T17:19:58-05:00', fuente: 'dinsides' },
+      ],
+    } },
+  });
+  const { createClient } = fakeClient();
+  const result = await createDinsidesShipment({ orderId: 77 }, { db: fakeDb({ order }), createClient, env: ENV, now: () => NOW, markStep: async () => ({}) });
+  assert.deepEqual(result.shipment.historial, [{ codigo: 'HJJD7G', estado: 'anulado', anuladoEn: '2026-12-11T17:19:58-05:00' }]);
+  const sinPasos = storeOrder({ metadata: { dinsides: { codigo: 'HJJD7G', estado: 'anulado', intento: 0, estadoEn: '2026-12-11T22:20:05.000Z' } } });
+  const fallback = await createDinsidesShipment({ orderId: 77 }, { db: fakeDb({ order: sinPasos }), createClient, env: ENV, now: () => NOW, markStep: async () => ({}) });
+  assert.equal(fallback.shipment.historial[0].anuladoEn, '2026-12-11T22:20:05.000Z');
 });
 
 // ── Simulador (modo prueba) ──
