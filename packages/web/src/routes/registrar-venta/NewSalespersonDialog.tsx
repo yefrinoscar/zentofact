@@ -19,14 +19,12 @@ type Draft = {
   name: string;
   email: string;
   password: string;
-  commissionPercent: string;
 };
 
 const emptyDraft = (): Draft => ({
   name: '',
   email: '',
   password: '',
-  commissionPercent: '0',
 });
 
 export function NewSalespersonDialog({
@@ -52,13 +50,9 @@ export function NewSalespersonDialog({
   const create = async () => {
     const name = draft.name.trim();
     const email = draft.email.trim();
-    const commissionPercent = Number(draft.commissionPercent || 0);
     if (!name) return setError('Escribe el nombre de la vendedora.');
     if (!email) return setError('Escribe el correo de la vendedora.');
     if (draft.password.length < 12) return setError('La contraseña debe tener al menos 12 caracteres.');
-    if (!Number.isFinite(commissionPercent) || commissionPercent < 0 || commissionPercent > 100) {
-      return setError('La comisión debe estar entre 0 y 100.');
-    }
 
     setSaving(true);
     setError('');
@@ -70,7 +64,6 @@ export function NewSalespersonDialog({
         role: 'vendedor',
         permissions: [...ROLE_PRESETS.vendedor.permissions],
         active: true,
-        commissionPercent,
       });
       await onCreated({ id: created.id, name: created.name || name });
       setDraft(emptyDraft());
@@ -132,19 +125,6 @@ export function NewSalespersonDialog({
               autoComplete="new-password"
             />
             <p className="text-xs text-muted-foreground">Mínimo 12 caracteres.</p>
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor="new-salesperson-commission">Comisión %</Label>
-            <Input
-              id="new-salesperson-commission"
-              type="number"
-              min="0"
-              max="100"
-              step="0.01"
-              value={draft.commissionPercent}
-              onChange={(event) => setDraft((current) => ({ ...current, commissionPercent: event.target.value }))}
-              inputMode="decimal"
-            />
           </div>
 
           {error ? (
