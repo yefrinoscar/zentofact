@@ -93,7 +93,6 @@ type FormState = {
   editingRole: AppRole;
   rolePermissions: RolePermissionMap;
   active: boolean;
-  commissionPercent: string;
 };
 
 const emptyForm = (): FormState => ({
@@ -105,7 +104,6 @@ const emptyForm = (): FormState => ({
   editingRole: 'operator',
   rolePermissions: { operator: [...ROLE_PRESETS.operator.permissions] },
   active: true,
-  commissionPercent: '0',
 });
 
 const USERS_PAGE_SIZE = 10;
@@ -226,7 +224,6 @@ export default function UsersPage() {
       editingRole: pickPermissionEditingRole(roles, primary),
       rolePermissions: rolePermissionMapOf(row, roles),
       active: row.active !== false,
-      commissionPercent: String(row.commissionPercent ?? 0),
     });
     setFormError('');
     setShowPassword(false);
@@ -303,7 +300,6 @@ export default function UsersPage() {
         permissions: grants,
         rolePermissions,
         active: form.active,
-        commissionPercent: Number(form.commissionPercent || 0),
         ...(form.password ? { password: form.password } : {}),
       };
       if (editing) {
@@ -768,21 +764,6 @@ export default function UsersPage() {
                 <p className="text-xs text-muted-foreground">Los perfiles administradores siempre tienen todos los módulos.</p>
               )}
             </div>
-
-            {editing && form.roles.includes('vendedor') && (
-              <div className="grid gap-2">
-                <Label htmlFor="user-commission">Comisión %</Label>
-                <Input
-                  id="user-commission"
-                  type="number"
-                  min="0"
-                  max="100"
-                  step="0.01"
-                  value={form.commissionPercent}
-                  onChange={(e) => setForm((f) => ({ ...f, commissionPercent: e.target.value }))}
-                />
-              </div>
-            )}
 
             <div className="flex items-center justify-between rounded-lg border border-border px-3 py-3">
               <div className="space-y-0.5">
