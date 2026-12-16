@@ -567,8 +567,8 @@ function CourierSummary({ view }: { view: SaleFormView }) {
       <div className="flex items-center gap-3 rounded-md bg-muted/50 px-3 py-2.5 ring-1 ring-border">
         <CourierTag carrier={single} />
         <p className="min-w-0 text-sm">
-          En Lima sale con <span className="font-medium">{brand?.label}</span>
-          {view.storeCouriers?.provincia && COURIER_BRANDS[view.storeCouriers.provincia] ? (
+          {single === OWN_FLEET_CARRIER ? 'Sale con ' : 'En Lima sale con '}<span className="font-medium">{brand?.label}</span>
+          {single !== OWN_FLEET_CARRIER && view.storeCouriers?.provincia && COURIER_BRANDS[view.storeCouriers.provincia] ? (
             <span className="text-muted-foreground"> · a provincia, con {COURIER_BRANDS[view.storeCouriers.provincia].label}</span>
           ) : null}
         </p>
@@ -984,7 +984,7 @@ export function EntregaStep({ view }: { view: SaleFormView }) {
             <>
               <Question title="¿Con quién sale?" hint={view.courierHint}>
                 <div role="radiogroup" aria-label="Reparto" className="grid gap-2 @min-[24rem]:grid-cols-2">
-                  {orderedCarriers.map((option) => (
+                  {(view.expressOnly ? orderedCarriers.filter((option) => option.value === OWN_FLEET_CARRIER) : orderedCarriers).map((option) => (
                     <OptionCard
                       key={option.value}
                       selected={view.shippingCarrier === option.value}
@@ -993,7 +993,7 @@ export function EntregaStep({ view }: { view: SaleFormView }) {
                       title={COURIER_BRANDS[option.value]?.label || option.label}
                       description={carrierDescription(option.value)}
                       aside={carrierAside(option.value)}
-                      badge={view.suggestedCarrier === option.value ? <SuggestedBadge /> : null}
+                      badge={!view.expressOnly && view.suggestedCarrier === option.value ? <SuggestedBadge /> : null}
                     />
                   ))}
                 </div>

@@ -46,6 +46,12 @@ export function courierSuggestionHint(suggestion?: CourierSuggestion | null) {
   }
 }
 
+/** Todos los productos son Express: solo salen con nuestra movilidad, no hay reparto que elegir. */
+export function isExpressOnly(shippingTypes: Array<string | null | undefined>) {
+  return shippingTypes.length > 0
+    && shippingTypes.every((value) => String(value || '').trim().toLowerCase() === 'express');
+}
+
 function isLimaOrCallao(place: { province?: string | null; department?: string | null }) {
   const area = String(place.province || place.department || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
   return /\blima\b|callao/.test(area);
@@ -68,6 +74,8 @@ export function suggestSaleCourier({
   couriers?: Partial<StoreShippingCouriers> | null;
 }): CourierSuggestion {
   if (delivery === 'recojo') return { carrier: null, reason: 'pickup' };
+  // Express solo sale con nuestra movilidad, también fuera de Lima.
+  if (isExpressOnly(shippingTypes)) return { carrier: 'nosotros', reason: 'express' };
   if (place && !isLimaOrCallao(place)) {
     return couriers?.provincia ? { carrier: couriers.provincia, reason: 'provincia' } : { carrier: null, reason: 'no_rule' };
   }

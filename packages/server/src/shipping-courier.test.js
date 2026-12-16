@@ -22,8 +22,16 @@ test('un producto Express sale con nuestra movilidad en cualquier tienda', () =>
   assert.deepEqual(suggestStoreCourier({ shipping: lima, items, couriers: RESET }), { carrier: 'nosotros', reason: 'express' });
 });
 
-test('a provincia manda el courier de provincia de la tienda', () => {
+test('Express sale con nuestra movilidad también a provincia', () => {
   const items = [{ shippingType: 'express' }];
+  assert.deepEqual(
+    suggestStoreCourier({ shipping: { type: 'envio', zone: 'provincia' }, items, couriers: LIMBO }),
+    { carrier: 'nosotros', reason: 'express' },
+  );
+});
+
+test('a provincia manda el courier de provincia de la tienda', () => {
+  const items = [{ shippingType: 'courier' }];
   assert.deepEqual(
     suggestStoreCourier({ shipping: { type: 'envio', zone: 'provincia' }, items, couriers: LIMBO }),
     { carrier: 'shaloom', reason: 'provincia' },

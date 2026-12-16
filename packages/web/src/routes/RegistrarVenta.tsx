@@ -50,7 +50,7 @@ import {
 } from '../lib/mis-ventas-presentation';
 import { readPaymentProof } from '../lib/payment-proof';
 import { SHIPPING_CARRIERS, isSellerPricedShipping, type ShippingCarrier } from '../lib/shipping-carrier';
-import { saleCourierHint, suggestSaleCourier, type StoreShippingCouriers } from '../lib/product-shipping';
+import { isExpressOnly, saleCourierHint, suggestSaleCourier, type StoreShippingCouriers } from '../lib/product-shipping';
 import { DINSIDES_CARRIER, dinsidesAmountInput, quoteDinsidesShipping } from '../lib/dinsides-coverage';
 import type { MapPlace } from '../components/PlacePicker';
 import {
@@ -100,7 +100,7 @@ export default function RegistrarVenta() {
   const [lines, setLines] = useState<SaleLine[]>([]);
   const [delivery, setDelivery] = useState<'recojo' | 'envio'>('envio');
   const [deliveryDate, setDeliveryDate] = useState(limaTodayKey);
-  const [shippingCarrier, setShippingCarrier] = useState<ShippingCarrier | ''>('');
+  const [chosenCarrier, setShippingCarrier] = useState<ShippingCarrier | ''>('');
   const [sellerShippingInput, setSellerShippingInput] = useState('');
   /** Último precio que puso la tarifa de Dinsides. Si el vendedor lo cambió, ya no se pisa. */
   const [autoShippingInput, setAutoShippingInput] = useState('');
@@ -187,6 +187,9 @@ export default function RegistrarVenta() {
     couriers: storeCouriers,
   });
   const courierSuggestion = suggestCourier(dropoffPlace);
+  // Productos solo Express: salen con nuestra movilidad; el reparto no se elige.
+  const expressOnly = isExpressOnly(lines.map((line) => line.shippingType));
+  const shippingCarrier: ShippingCarrier | '' = delivery === 'envio' && expressOnly ? OWN_FLEET_CARRIER : chosenCarrier;
   const suggestedCarrier = SHIPPING_CARRIERS.some((option) => option.value === courierSuggestion.carrier)
     ? courierSuggestion.carrier as ShippingCarrier
     : null;
@@ -526,6 +529,7 @@ export default function RegistrarVenta() {
       setStepError('');
     },
     shippingCarrier,
+    expressOnly,
     setShippingCarrier: (value) => {
       setCarrierTouched(Boolean(value) && value !== suggestedCarrier);
       setShippingCarrier(value);
