@@ -70,6 +70,8 @@ export type SaleFormView = {
   /** Courier que manda la convención de envío para estos productos y este destino. */
   courierSuggestion: CourierSuggestion;
   suggestedCarrier: ShippingCarrier | null;
+  /** Todos los productos son Express: el reparto queda fijo en nuestra movilidad. */
+  expressOnly: boolean;
   courierHint: string | null;
   /** Datos de la etiqueta Shalom que el vendedor editó. Solo se imprimen; no se guardan en el pedido. */
   shalomLabel: ShalomLabelDraft;

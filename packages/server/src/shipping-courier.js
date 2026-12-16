@@ -5,8 +5,8 @@
 //   Producto.shipping_type   courier | express | null (se elige al despachar)
 //   Tienda.shippingCouriers  { lima: <courier>, provincia: <courier> }
 //
-// express siempre es Envío propio (`nosotros`) en Lima. A provincia todo sale
-// con el courier de provincia de la tienda.
+// express siempre es Envío propio (`nosotros`), también a provincia: no hay
+// reparto que elegir. El resto sale a provincia con el courier de provincia.
 
 export const PRODUCT_SHIPPING_TYPES = ['courier', 'express'];
 
@@ -72,6 +72,11 @@ export function suggestStoreCourier({ shipping = {}, items = [], couriers = {} }
   const rules = storeShippingCouriers(couriers);
   const type = String(shipping?.type || '').trim().toLowerCase();
   if (type === 'recojo') return { carrier: null, reason: 'pickup' };
+  // Express solo sale con nuestra movilidad, también fuera de Lima.
+  const itemTypes = items.map((item) => String(item?.shippingType || '').trim().toLowerCase());
+  if (itemTypes.length && itemTypes.every((value) => value === 'express')) {
+    return { carrier: OWN_FLEET_CARRIER, reason: 'express' };
+  }
   if (isProvince(shipping || {})) {
     return rules.provincia ? { carrier: rules.provincia, reason: 'provincia' } : { carrier: null, reason: 'no_rule' };
   }
