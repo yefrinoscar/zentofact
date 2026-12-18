@@ -99,6 +99,8 @@ test('payload de envío: zona, dirección, descuento por línea y validación de
   assert.equal(zoneForProvince('lima-metropolitana'), 'lima');
   assert.equal(zoneForProvince('Lima Metropolitana'), 'lima');
   assert.equal(zoneForProvince('Callao'), 'lima');
+  assert.equal(zoneForProvince('Lima'), 'lima');
+  assert.equal(zoneForProvince('Lima Provincias'), 'provincia');
   assert.equal(zoneForProvince(''), null);
 });
 

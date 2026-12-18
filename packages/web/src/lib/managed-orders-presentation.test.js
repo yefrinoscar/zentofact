@@ -283,3 +283,10 @@ test('los pedidos de tienda web suman en la pestaña de su marca, no en Tienda',
   assert.equal(managedOrderStageCounts(groups, 'limbo').all, 2);
   assert.equal(managedOrderStageCounts(groups, 'manual').all, 1);
 });
+
+test('detalle web distingue el courier sugerido del transportista que ya hizo el despacho', () => {
+  const order = { channelCode: 'external', shipping: { type: 'envio' }, courierSuggestion: { carrier: 'dinsides' } };
+  assert.equal(deliveryLabel(order), 'Dinsides (sugerido)');
+  assert.equal(deliveryLabel({ ...order, metadata: { storeFulfillment: { carrier: 'olva' } } }), 'Olva');
+  assert.equal(deliveryLabel({ ...order, shipping: { type: 'envio', carrier: 'nosotros' } }), 'Express');
+});

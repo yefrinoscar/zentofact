@@ -321,5 +321,16 @@ export function dinsidesKeyError(value: string) {
 export function dinsidesAutoError(order: OrderLike): string | null {
   const auto = order?.metadata?.dinsidesAuto;
   if (!auto || typeof auto !== 'object' || !('final' in auto) || auto.final !== true) return null;
-  return 'error' in auto && typeof auto.error === 'string' ? auto.error : null;
+  if (!('error' in auto) || typeof auto.error !== 'string') return null;
+  const message = auto.error;
+  // Pedidos anteriores guardaban la regla de reparto del primer intento como error definitivo.
+  if (order.channelCode === 'external' && [
+    'La tienda no tiene a Dinsides como courier de Lima.',
+    'El courier de Lima de esta tienda no es Dinsides.',
+    'Dinsides solo se crea desde aquí para Lima y Callao.',
+    'Los productos del pedido son Express:',
+    'El pedido mezcla productos Courier y Express:',
+    'Los productos del pedido no tienen Tipo de envío.',
+  ].some((prefix) => message.startsWith(prefix))) return null;
+  return message;
 }

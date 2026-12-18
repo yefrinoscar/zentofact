@@ -11,7 +11,7 @@
 
 import { decryptSecret, encryptSecret, serverKeyEnv } from '../integration/crypto.js';
 import { markStoreOrderStep } from '../integration/store-fulfillment.js';
-import { suggestStoreCourier } from '../shipping-courier.js';
+import { ITEM_SHIPPING_TYPE_SQL, SHIPPING_ALIAS_JOIN, suggestStoreCourier } from '../shipping-courier.js';
 import { createDinsidesClient, DinsidesApiError, keyHint, keyMode } from './client.js';
 import {
   buildShipmentBody,
@@ -282,25 +282,12 @@ export async function listDinsidesAccounts(db) {
 // por SKU exacto o por código anterior en attributes.excel_codes.
 const ORDER_ITEMS_SQL = `
   select oi.description, oi.quantity,
-    coalesce(p.shipping_type, psku_exact.shipping_type, psku_alias.shipping_type) as shipping_type
+    ${ITEM_SHIPPING_TYPE_SQL} as shipping_type
   from order_items oi
   left join products p on p.id=oi.product_id
   left join products psku_exact
     on oi.product_id is null and psku_exact.main_sku = coalesce(nullif(oi.main_sku, ''), nullif(oi.sku, ''))
-  left join lateral (
-    select alias.shipping_type
-    from products alias
-    where oi.product_id is null
-      and psku_exact.id is null
-      and nullif(trim(coalesce(oi.main_sku, oi.sku, '')), '') is not null
-      and exists (
-        select 1
-        from jsonb_array_elements_text(coalesce(alias.attributes->'excel_codes', '[]'::jsonb)) excel_code
-        where upper(trim(excel_code)) = upper(trim(coalesce(nullif(oi.main_sku, ''), oi.sku)))
-      )
-    order by alias.id
-    limit 1
-  ) psku_alias on true
+  ${SHIPPING_ALIAS_JOIN}
   where oi.order_id=$1
   order by oi.id`;
 
@@ -324,14 +311,18 @@ async function loadOrder(db, orderId) {
 }
 
 /** Bloqueos del pedido y de la convención de envío, en ese orden. */
-function blockerFor(order, suggestion) {
+function requireEligibleOrder(order, suggestion) {
   const blocker = creationBlocker(order);
-  if (blocker) return blocker;
+  if (blocker) throw new DinsidesError(blocker, 409);
   // En una venta registrada el reparto lo eligió el vendedor: basta con que sea Dinsides.
   if (!usesStoreFulfillment(order)) {
-    return String(order.shipping?.carrier || '').toLowerCase() === DINSIDES_CARRIER ? null : 'La venta no sale con Dinsides.';
+    if (String(order.shipping?.carrier || '').toLowerCase() !== DINSIDES_CARRIER) {
+      throw new DinsidesError('La venta no sale con Dinsides.', 409);
+    }
+    return;
   }
-  return courierBlocker(suggestion);
+  const reason = courierBlocker(suggestion);
+  if (reason) throw new DinsidesError(reason, 409, { code: 'REPARTO_NO_DINSIDES' });
 }
 
 /**
@@ -384,8 +375,7 @@ export async function previewDinsidesShipment(input = {}, deps = {}) {
   const orderId = parseId(input.orderId, 'Pedido');
   const db = deps.db || await defaultPool();
   const { order, items, suggestion } = await loadOrder(db, orderId);
-  const blocker = blockerFor(order, suggestion);
-  if (blocker) throw new DinsidesError(blocker, 409);
+  requireEligibleOrder(order, suggestion);
   const row = await linkAccountFor(db, order);
   const { account, draft } = draftFor(order, items, row, { ...input, now: deps.now?.() });
   try {
@@ -484,8 +474,7 @@ async function createShipmentWithLock(db, orderId, input, deps) {
     return { ok: true, orderId, shipment: shipmentState(order), fulfillmentStatus: order.fulfillment_status, readyError: null };
   }
   requireManualScheduleElapsed(order, deps.now?.() || new Date());
-  const blocker = blockerFor(order, suggestion);
-  if (blocker) throw new DinsidesError(blocker, 409);
+  requireEligibleOrder(order, suggestion);
   const row = await linkAccountFor(db, order);
   assertLiveWritesAllowed(row, deps.env);
   const { account, draft } = draftFor(order, items, row, { ...input, now: deps.now?.() });
@@ -1099,6 +1088,12 @@ export async function autoCreateDinsidesShipments(deps = {}) {
         // Clave rechazada o envío real bloqueado: es de la cuenta, no del pedido.
         // No gasta intentos; se reintenta cuando se arregle la cuenta.
         if (error instanceof DinsidesError && error.status === 424) { summary.failed += 1; break; }
+        // La ruta se vuelve a calcular al abrir el pedido. No guardar una regla como error permanente.
+        if (error instanceof DinsidesError && error.code === 'REPARTO_NO_DINSIDES') {
+          await markAuto(db, id, { final: true, error: null, en });
+          summary.skipped += 1;
+          continue;
+        }
         const final = autoGiveUp(error) || intentos >= AUTO_MAX_ATTEMPTS;
         await markAuto(db, id, {
           intentos,

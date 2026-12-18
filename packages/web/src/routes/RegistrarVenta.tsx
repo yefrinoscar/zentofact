@@ -176,9 +176,9 @@ export default function RegistrarVenta() {
   );
   const products = (productsQuery.data?.products || []) as CatalogProductForSale[];
   // Couriers de la tienda web de la misma empresa (Canales → tienda → Envío): Lima y provincia.
-  const storeCouriers = (
-    accounts.find((account) => account.channelCode === 'external' && account.companyId === manualAccount?.companyId && account.settings?.shippingCouriers)
-    || accounts.find((account) => account.channelCode === 'external' && account.settings?.shippingCouriers)
+  const storeCouriers = accounts.find((account) =>
+    account.active && account.channelCode === 'external' && account.companyId === manualAccount?.companyId
+    && account.settings?.shippingCouriers
   )?.settings?.shippingCouriers ?? null;
   const suggestCourier = (place: MapPlace | null, method: 'envio' | 'recojo' = delivery) => suggestSaleCourier({
     delivery: method,
@@ -245,10 +245,12 @@ export default function RegistrarVenta() {
 
   /** Pone el courier sugerido mientras el vendedor no haya elegido otro. */
   const applySuggestedCarrier = (place: MapPlace | null, method: 'envio' | 'recojo' = delivery) => {
-    if (carrierTouched || method !== 'envio') return;
+    if (method !== 'envio') return;
     const suggestion = suggestCourier(place, method);
-    const carrier = SHIPPING_CARRIERS.find((option) => option.value === suggestion.carrier)?.value;
-    if (!carrier || carrier === shippingCarrier) return;
+    const carrier = carrierTouched && !expressOnly
+      ? chosenCarrier
+      : SHIPPING_CARRIERS.find((option) => option.value === suggestion.carrier)?.value ?? '';
+    if (expressOnly) setCarrierTouched(false);
     setShippingCarrier(carrier);
     syncDinsidesPrice(carrier, place);
   };
@@ -544,14 +546,7 @@ export default function RegistrarVenta() {
     dropoffPlace,
     setDropoffPlace: (place) => {
       setDropoffPlace(place);
-      const suggestion = suggestCourier(place);
-      const suggested = SHIPPING_CARRIERS.find((option) => option.value === suggestion.carrier)?.value;
-      if (!carrierTouched && suggested && suggested !== shippingCarrier) {
-        setShippingCarrier(suggested);
-        syncDinsidesPrice(suggested, place);
-      } else {
-        syncDinsidesPrice(shippingCarrier, place);
-      }
+      applySuggestedCarrier(place);
       setStepError('');
     },
     dinsidesQuote,

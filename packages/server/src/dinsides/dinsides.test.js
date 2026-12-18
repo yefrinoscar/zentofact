@@ -189,7 +189,7 @@ test('convención de envío: solo productos Courier a Lima con Dinsides de couri
   assert.match(courierBlocker({ carrier: null, reason: 'mixed' }), /mezcla/);
   assert.match(courierBlocker({ carrier: null, reason: 'untyped' }), /Tipo de envío/);
   assert.match(courierBlocker({ carrier: 'shaloom', reason: 'provincia' }), /Lima y Callao/);
-  assert.match(courierBlocker({ carrier: null, reason: 'no_rule' }), /courier de Lima/);
+  assert.match(courierBlocker({ carrier: null, reason: 'no_rule' }), /courier para este destino/);
   assert.match(courierBlocker({ carrier: 'olva', reason: 'courier' }), /no es Dinsides/);
   assert.match(courierBlocker(null), /Tipo de envío/);
 });
@@ -435,12 +435,12 @@ test('crear envío: no llama a Dinsides si el pedido no es Courier de Dinsides',
     [{ items: [{ description: 'Polo', quantity: 1, shipping_type: 'courier' }, { description: 'Silla', quantity: 1, shipping_type: 'express' }] }, /mezcla/],
     [{ items: [{ description: 'Polo', quantity: 1, shipping_type: null }] }, /Tipo de envío/],
     [{ order: storeOrder({ account_settings: { shippingCouriers: { lima: 'olva' } } }) }, /no es Dinsides/],
-    [{ order: storeOrder({ account_settings: {} }) }, /courier de Lima/],
+    [{ order: storeOrder({ account_settings: {} }) }, /courier para este destino/],
     [{ order: storeOrder({ shipping: { ...storeOrder().shipping, zone: 'provincia', district: 'Arequipa' } }) }, /Lima y Callao/],
   ];
   for (const [options, message] of cases) {
     const { createClient, calls } = fakeClient();
-    await assert.rejects(createDinsidesShipment({ orderId: 77 }, { db: fakeDb(options), createClient, env: ENV }), message);
+    await assert.rejects(createDinsidesShipment({ orderId: 77 }, { db: fakeDb(options), createClient, env: ENV }), { code: 'REPARTO_NO_DINSIDES', message });
     assert.equal(calls.length, 0);
   }
 });

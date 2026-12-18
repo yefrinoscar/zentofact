@@ -6,7 +6,7 @@
 //   Tienda.shippingCouriers  { lima: <courier>, provincia: <courier> }
 //
 // express siempre es Envío propio (`nosotros`), también a provincia: no hay
-// reparto que elegir. El resto sale a provincia con el courier de provincia.
+// reparto que elegir. Solo los productos Courier consultan la zona.
 
 export const PRODUCT_SHIPPING_TYPES = ['courier', 'express'];
 
@@ -60,7 +60,7 @@ function isProvince(shipping = {}) {
   if (zone) return zone === 'provincia';
   const region = String(shipping.region || '').trim().toLowerCase();
   if (!region) return false;
-  return !/lima|callao/.test(region);
+  return /lima[ -]+provincias?/.test(region) || !/lima|callao/.test(region);
 }
 
 /**
@@ -77,16 +77,31 @@ export function suggestStoreCourier({ shipping = {}, items = [], couriers = {} }
   if (itemTypes.length && itemTypes.every((value) => value === 'express')) {
     return { carrier: OWN_FLEET_CARRIER, reason: 'express' };
   }
+  const hasCourier = itemTypes.includes('courier');
+  if (!hasCourier) return { carrier: null, reason: 'untyped' };
+  if (itemTypes.includes('express')) return { carrier: null, reason: 'mixed' };
   if (isProvince(shipping || {})) {
     return rules.provincia ? { carrier: rules.provincia, reason: 'provincia' } : { carrier: null, reason: 'no_rule' };
   }
-  const types = new Set(
-    items
-      .map((item) => String(item?.shippingType || '').trim().toLowerCase())
-      .filter((value) => PRODUCT_SHIPPING_TYPES.includes(value)),
-  );
-  if (!types.size) return { carrier: null, reason: 'untyped' };
-  if (types.size > 1) return { carrier: null, reason: 'mixed' };
-  if (types.has('express')) return { carrier: OWN_FLEET_CARRIER, reason: 'express' };
   return rules.lima ? { carrier: rules.lima, reason: 'courier' } : { carrier: null, reason: 'no_rule' };
 }
+
+// Resuelve SKU anteriores cuando no hay producto vinculado ni SKU exacto.
+export const SHIPPING_ALIAS_JOIN = `left join lateral (
+    select alias.main_sku, alias.image_url, alias.shipping_type
+    from products alias
+    where oi.product_id is null
+      and psku_exact.id is null
+      and nullif(trim(coalesce(nullif(oi.main_sku, ''), oi.sku, '')), '') is not null
+      and exists (
+        select 1
+        from jsonb_array_elements_text(coalesce(alias.attributes->'excel_codes', '[]'::jsonb)) excel_code
+        where upper(trim(excel_code)) = upper(trim(coalesce(nullif(oi.main_sku, ''), oi.sku)))
+      )
+    order by alias.id
+    limit 1
+  ) psku_alias on true`;
+
+// El tipo del producto vinculado manda incluso si está vacío. Solo se busca por SKU cuando falta el vínculo.
+export const ITEM_SHIPPING_TYPE_SQL = `case when oi.product_id is not null then p.shipping_type
+  else coalesce(psku_exact.shipping_type, psku_alias.shipping_type) end`;
