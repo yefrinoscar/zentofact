@@ -135,7 +135,8 @@ function needsReview(error: unknown) {
  * después «Imprimir» baja la etiqueta de Dinsides. Enviado y Entregado llegan
  * solos desde Dinsides.
  */
-export function DinsidesShipmentControl({ order, disabled = false, size = 'sm' }: {
+export function DinsidesShipmentControl({ order, disabled = false, size = 'sm', onCreated }: {
+  onCreated?: () => void;
   order: Order;
   disabled?: boolean;
   size?: 'sm' | 'lg' | 'default';
@@ -146,7 +147,11 @@ export function DinsidesShipmentControl({ order, disabled = false, size = 'sm' }
   const [cancelOpen, setCancelOpen] = useState(false);
   const [labelBusy, setLabelBusy] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
-  const notifyCreated = useCreatedNotice(order);
+  const showCreatedNotice = useCreatedNotice(order);
+  const notifyCreated = (result: CreatedResult) => {
+    showCreatedNotice(result);
+    onCreated?.();
+  };
   const queryClient = useQueryClient();
   // Solo modo prueba: Dinsides no devuelve estados de envíos TEST-…, se simulan.
   const simulate = useMutation({

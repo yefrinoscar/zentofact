@@ -61,7 +61,7 @@ test('automático: datos incompletos o fuera de la convención quedan para la ba
     env: PROD,
     create: async ({ orderId }) => {
       if (orderId === 20) throw new DinsidesError('Falta distrito para crear el envío.', 400, { code: 'DATOS_INCOMPLETOS', missing: ['distrito'] });
-      throw new DinsidesError('Los productos del pedido son Express: salen con nuestra movilidad, no por Dinsides.', 409);
+      throw new DinsidesError('Los productos del pedido son Express: salen con nuestra movilidad, no por Dinsides.', 409, { code: 'REPARTO_NO_DINSIDES' });
     },
   });
   assert.deepEqual(summary, { created: 0, skipped: 2, failed: 0 });
@@ -70,6 +70,7 @@ test('automático: datos incompletos o fuera de la convención quedan para la ba
   assert.deepEqual(incomplete.faltan, ['distrito']);
   assert.match(incomplete.error, /distrito/);
   assert.equal(express.final, true);
+  assert.equal(express.error, null);
 });
 
 test('automático: un error pasajero reintenta hasta 3 veces; la clave rechazada no gasta intentos', async () => {

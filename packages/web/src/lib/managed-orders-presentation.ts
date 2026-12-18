@@ -30,6 +30,7 @@ export function managedOrderStageStatuses(stage: string): readonly string[] {
 }
 
 const CARRIER_LABELS: Record<string, string> = {
+  olva: 'Olva',
   marvisuar: 'Marvisuar',
   shaloom: 'Shaloom',
   dinsides: 'Dinsides',
@@ -37,6 +38,7 @@ const CARRIER_LABELS: Record<string, string> = {
 };
 
 export type ManagedOrderDeliveryInput = {
+  courierSuggestion?: { carrier: string | null } | null;
   channelCode?: string | null;
   shipping?: {
     type?: string | null;
@@ -46,6 +48,7 @@ export type ManagedOrderDeliveryInput = {
   metadata?: {
     delivery?: string | null;
     shippingCarrier?: string | null;
+    storeFulfillment?: { carrier?: string | null } | null;
   } | null;
 };
 
@@ -56,8 +59,13 @@ function carrierLabel(value?: string | null) {
 export function deliveryLabel(order: ManagedOrderDeliveryInput) {
   const type = order.shipping?.type || order.metadata?.delivery || '';
   if (type === 'recojo') return 'Tienda';
-  const carrier = carrierLabel(order.shipping?.carrier || order.metadata?.shippingCarrier);
+  const assigned = order.metadata?.storeFulfillment?.carrier || order.shipping?.carrier || order.metadata?.shippingCarrier;
+  const carrier = carrierLabel(assigned);
   if (carrier) return carrier;
+  if (!assigned && order.channelCode === 'external') {
+    const suggested = carrierLabel(order.courierSuggestion?.carrier);
+    if (suggested) return `${suggested} (sugerido)`;
+  }
   if (type === 'envio') return 'Envío';
   if (order.shipping?.trackingCode) return 'Envío';
   if (order.channelCode !== 'manual' && order.channelCode !== 'external') return 'Marketplace';

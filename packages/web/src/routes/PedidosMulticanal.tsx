@@ -65,7 +65,9 @@ import {
   type StatusTone,
   type TimelineGroup,
 } from '../components/order-detail/OrderDetailParts';
-import { dinsidesScheduledAt, hasActiveDinsidesShipment } from '../lib/dinsides';
+import { DinsidesShipmentControl, useDinsidesInboxAccounts } from '../components/DinsidesShipmentControl';
+import { courierSuggestionHint, type CourierSuggestion } from '../lib/product-shipping';
+import { canCreateDinsidesShipment, isDinsidesCourierOrder, dinsidesScheduledAt, hasActiveDinsidesShipment } from '../lib/dinsides';
 import { DinsidesLinkSection, DinsidesTrackingSection } from '../components/order-detail/DinsidesTrackingSection';
 import { dinsidesShipmentOf, type DinsidesLinkResult } from '../lib/dinsides';
 import { BuyerConversation } from '../components/buyer-messages/BuyerConversation';
@@ -223,6 +225,7 @@ type OrderEvent = {
 };
 
 type ManagedOrder = {
+  courierSuggestion?: CourierSuggestion | null;
   id: number;
   companyId: number | null;
   channelAccountId: number;
@@ -1022,6 +1025,7 @@ export default function PedidosMulticanal() {
   const queryClient = useQueryClient();
   const { isAdmin, canWrite } = usePermissions();
   const canCancelOrders = canWrite('order_management');
+  const dinsidesAccounts = useDinsidesInboxAccounts();
   const canDispatchStoreOrders = canWrite('orders_inbox') || canWrite('order_management');
 
   const focusDetailSection = (id: string) => {
@@ -1921,6 +1925,11 @@ export default function PedidosMulticanal() {
             const draft = editable ? manualEditDraftFromOrder(detail) : null;
             const seller = sellerCellLabel(detail, companyById);
             const canDeliver = canMarkLogisticsDelivered(detail);
+            const createWithDinsides = canCreateDinsidesShipment(detail, new Set(dinsidesAccounts.data?.map(account => account.companyId)));
+            const checkingCourier = isDinsidesCourierOrder(detail) && !hasActiveDinsidesShipment(detail) && dinsidesAccounts.isPending;
+            const shippingHint = detail.channelCode === 'external' && !detail.shipping?.carrier
+              && !detail.courierSuggestion?.carrier && nextStoreStep(detail)
+              ? courierSuggestionHint(detail.courierSuggestion) : null;
             return (
             <>
               <div className="flex h-12 shrink-0 items-center justify-between border-b border-border/60 px-3">
@@ -1997,10 +2006,17 @@ export default function PedidosMulticanal() {
                 </div>
                 {(canRecordPayment(detail) || canDeliver || nextStoreStep(detail)) && (
                   <div className="mt-5 flex flex-wrap gap-2">
-                    {nextStoreStep(detail) && (
-                      <StoreStepButton
+                    {createWithDinsides ? (
+                      <DinsidesShipmentControl
+                        key={detail.id}
                         order={detail}
                         disabled={!canDispatchStoreOrders}
+                        onCreated={() => void refreshDetailWhenIdle(detail.id).catch(() => setDetailError('Se creó el envío. Vuelve a abrir el pedido para ver el código.'))}
+                      />
+                    ) : nextStoreStep(detail) && (
+                      <StoreStepButton
+                        order={detail}
+                        disabled={!canDispatchStoreOrders || checkingCourier}
                         onDone={({ fulfillmentStatus }) => {
                           if (fulfillmentStatus) {
                             setDetail((current) => (
@@ -2241,11 +2257,12 @@ export default function PedidosMulticanal() {
                         <ShippingAddressRows shipping={detail.shipping} />
                         {detail.shipping?.reference && <PropertyRow icon={<StickyNote />} label="Referencia">{detail.shipping.reference}</PropertyRow>}
                         <PropertyRow icon={<Signpost />} label="Transportista">{deliveryShowsAsTag(deliveryLabel(detail)) ? deliveryLabel(detail) : <EmptyValue />}</PropertyRow>
+                        {shippingHint && <p className="px-2 text-sm text-muted-foreground">{shippingHint}</p>}
                         {detail.shipping?.trackingCode && <PropertyRow icon={<Hash />} label="Seguimiento"><CopyableValue value={detail.shipping.trackingCode} /></PropertyRow>}
                         {Number(detail.shippingAmount) > 0 && (
                           <PropertyRow icon={<Receipt />} label="Costo de envío">
                             <span className="tabular-nums">{formatMoney(detail.shippingAmount, detail.currency)}</span>
-                            <span className="text-muted-foreground"> · {shippingZoneLabel(detail.shipping)}</span>
+                            {detail.channelCode !== 'external' && <span className="text-muted-foreground"> · {shippingZoneLabel(detail.shipping)}</span>}
                           </PropertyRow>
                         )}
                       </PropertySection>

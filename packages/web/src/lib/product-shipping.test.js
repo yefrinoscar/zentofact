@@ -25,3 +25,21 @@ test('Express fijo: solo cuando todos los productos son Express', () => {
   assert.equal(isExpressOnly(['express', null]), false);
   assert.equal(isExpressOnly([]), false);
 });
+
+test('venta a provincia: no asigna reparto a mezclas ni a pedidos sin tipo', () => {
+  const suggest = (...shippingTypes) => suggestSaleCourier({
+    delivery: 'envio', place: { province: 'Arequipa' }, shippingTypes, couriers,
+  });
+  assert.deepEqual(suggest('express', 'courier'), { carrier: null, reason: 'mixed' });
+  assert.deepEqual(suggest(null), { carrier: null, reason: 'untyped' });
+  assert.deepEqual(suggest('express', null), { carrier: null, reason: 'untyped' });
+});
+
+test('cambiar el destino a Lima Provincias deja de sugerir Dinsides', () => {
+  const suggest = (province, type) => suggestSaleCourier({
+    delivery: 'envio', place: { province }, shippingTypes: [type], couriers: { lima: 'dinsides' },
+  });
+  assert.equal(suggest('Lima', 'courier').carrier, 'dinsides');
+  assert.deepEqual(suggest('Lima Provincias', 'courier'), { carrier: null, reason: 'no_rule' });
+  assert.deepEqual(suggest('Lima Provincias', 'express'), { carrier: 'nosotros', reason: 'express' });
+});

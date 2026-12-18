@@ -1,3 +1,4 @@
+import { ITEM_SHIPPING_TYPE_SQL, SHIPPING_ALIAS_JOIN, suggestStoreCourier } from './shipping-courier.js';
 import { DINSIDES_ORDER_LOCK, hasOpenShipment, manualDinsidesSchedule } from './dinsides/shipment.js';
 import { orderDateTimestamp } from './order-date.js';
 import { listOrderDocuments } from './order-documents.js';
@@ -1892,7 +1893,7 @@ export async function getOrder(orderId, db) {
   const [orderResult, itemsResult, eventsResult, snapshotsResult] = await Promise.all([
     target.query(
       `select o.*, ch.code as channel_code, case when a.settings->>'source' = 'medusa' then 'Tienda Medusa · ' || coalesce(nullif(a.settings->>'storeName', ''), a.display_name) else ch.name end as channel_name,
-         a.display_name as channel_account_name,
+         a.display_name as channel_account_name, a.settings->'shippingCouriers' as shipping_couriers,
          ${STORE_BRAND_SQL} as store_brand,
          ${ORDER_CREATOR_SELECT}
        from orders o
@@ -1906,14 +1907,15 @@ export async function getOrder(orderId, db) {
     target.query(
        `select oi.id, oi.external_item_id, oi.sku, oi.provider_sku, oi.description, oi.quantity,
           oi.unit_price, oi.discount_amount, oi.tax_amount, oi.total,
+          ${ITEM_SHIPPING_TYPE_SQL} as shipping_type,
           oi.commission_amount,
           oi.provider_status, oi.metadata, oi.raw_data,
           oi.product_id, oi.listing_id, oi.main_sku, oi.stock_state, oi.stock_applied_quantity, oi.stock_revision,
           oi.created_at, oi.updated_at,
-          nullif(trim(coalesce(p.name, psku.name, '')), '') as product_name,
+          nullif(trim(coalesce(p.name, psku_exact.name, '')), '') as product_name,
           coalesce(
             nullif(p.image_url, ''),
-            nullif(psku.image_url, ''),
+            nullif(psku_exact.image_url, ''),
             nullif(listing.metadata->'images'->>0, ''),
             nullif(listing.metadata->'images'->0->>'Url', ''),
             nullif(listing.metadata->'images'->0->>'url', ''),
@@ -1928,8 +1930,9 @@ export async function getOrder(orderId, db) {
           ) as shop_sku
         from order_items oi
         left join products p on p.id=oi.product_id
-        left join products psku
-          on psku.main_sku = coalesce(nullif(oi.main_sku, ''), nullif(oi.sku, ''))
+        left join products psku_exact
+          on psku_exact.main_sku = coalesce(nullif(oi.main_sku, ''), nullif(oi.sku, ''))
+        ${SHIPPING_ALIAS_JOIN}
         left join product_listings listing on listing.id = oi.listing_id
         where oi.order_id=$1 order by oi.id`,
       [id],
@@ -1955,6 +1958,11 @@ export async function getOrder(orderId, db) {
   const documentStatus = active?.status === 'ACEPTADO' ? 'accepted' : active?.status === 'RECHAZADO' ? 'rejected' : active ? 'issued' : order.documentStatus;
   return {
     ...order,
+    courierSuggestion: order.channelCode === 'external' ? suggestStoreCourier({
+      shipping: order.shipping,
+      items: itemsResult.rows.map((item) => ({ shippingType: item.shipping_type })),
+      couriers: orderResult.rows[0].shipping_couriers,
+    }) : null,
     documentStatus,
     requestedDocumentType: active?.kind === 'factura' || active?.kind === 'boleta' ? active.kind : order.requestedDocumentType,
     items: itemsResult.rows.map((row) => ({

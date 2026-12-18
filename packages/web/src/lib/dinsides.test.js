@@ -5,6 +5,7 @@ import {
   canCreateDinsidesShipment,
   canLinkDinsidesShipment,
   dinsidesKeyError,
+  dinsidesAutoError,
   dinsidesShipmentOf,
   dinsidesStateTone,
   dinsidesTimeline,
@@ -153,4 +154,11 @@ test('zona del mapa de cobertura: destino con un punto dentro de la misma zona y
   }
   assert.equal(dinsidesZonePlace('Callao').province, 'Callao');
   assert.equal(dinsidesZonePlace('Nada'), null);
+});
+
+test('el detalle descarta avisos históricos de reparto y conserva errores del envío', () => {
+  const errorFor = (error) => dinsidesAutoError(order({ metadata: { dinsidesAuto: { final: true, error } } }));
+  assert.equal(errorFor('La tienda no tiene a Dinsides como courier de Lima. Configúralo en Empresas → Canales → tienda → Envío.'), null);
+  assert.equal(errorFor('Dinsides solo se crea desde aquí para Lima y Callao.'), null);
+  assert.equal(errorFor('Falta distrito para crear el envío.'), 'Falta distrito para crear el envío.');
 });

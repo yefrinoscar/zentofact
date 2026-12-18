@@ -1605,3 +1605,24 @@ test('la comisión del vendedor usa lo registrado en el Pedido, no el catálogo 
   assert.doesNotMatch(sql, /products/);
   assert.doesNotMatch(sql, /u\.commission_percent/);
 });
+
+test('el detalle calcula el reparto actual aunque haya un intento anterior de Dinsides', async () => {
+  const shipping = { type: 'envio', zone: 'lima' };
+  const item = { shipping_type: 'courier' };
+  const db = {
+    async query(sql) {
+      if (sql.includes('from orders o')) return { rows: [{
+        id: 88, channel_code: 'external', shipping,
+        shipping_couriers: { lima: 'dinsides', provincia: 'shaloom' },
+        metadata: { dinsidesAuto: { final: true, error: 'La tienda no tiene a Dinsides como courier de Lima.' } },
+      }] };
+      if (sql.includes('from order_items oi')) return { rows: [item] };
+      return { rows: [] };
+    },
+  };
+  assert.deepEqual((await getOrder(88, db)).courierSuggestion, { carrier: 'dinsides', reason: 'courier' });
+  shipping.zone = 'provincia';
+  assert.deepEqual((await getOrder(88, db)).courierSuggestion, { carrier: 'shaloom', reason: 'provincia' });
+  item.shipping_type = 'express';
+  assert.deepEqual((await getOrder(88, db)).courierSuggestion, { carrier: 'nosotros', reason: 'express' });
+});

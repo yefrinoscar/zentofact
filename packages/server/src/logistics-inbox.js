@@ -12,7 +12,7 @@ import { isRipleySyncEnabled } from './system-config.js';
 import { providerFetch } from './provider-request.js';
 import { ripleyApiUrl } from './ripley-api-url.js';
 import { STORE_BRAND_SQL, isStoreBrandCode } from './store-brand.js';
-import { suggestStoreCourier } from './shipping-courier.js';
+import { ITEM_SHIPPING_TYPE_SQL, SHIPPING_ALIAS_JOIN, suggestStoreCourier } from './shipping-courier.js';
 import { DINSIDES_CARRIER, hasOpenShipment } from './dinsides/shipment.js';
 
 const STAGES = new Set(['pending', 'ready', 'shipped']);
@@ -367,7 +367,7 @@ const ITEMS_SQL = `coalesce((
     ),
     'description', oi.description,
     'product_name', p.name,
-    'shipping_type', coalesce(p.shipping_type, psku_exact.shipping_type, psku_alias.shipping_type),
+    'shipping_type', ${ITEM_SHIPPING_TYPE_SQL},
     'quantity', oi.quantity,
     'image_url', coalesce(
       nullif(p.image_url, ''),
@@ -386,22 +386,7 @@ const ITEMS_SQL = `coalesce((
   left join products p on p.id=oi.product_id
   left join products psku_exact
     on psku_exact.main_sku = coalesce(nullif(oi.main_sku, ''), nullif(oi.sku, ''))
-  left join lateral (
-    -- Las tiendas web (limbo.pe) a veces mandan el código anterior del
-    -- producto; el catálogo guarda esos alias en attributes.excel_codes.
-    select alias.main_sku, alias.image_url, alias.shipping_type
-    from products alias
-    where oi.product_id is null
-      and psku_exact.id is null
-      and nullif(trim(coalesce(oi.main_sku, oi.sku, '')), '') is not null
-      and exists (
-        select 1
-        from jsonb_array_elements_text(coalesce(alias.attributes->'excel_codes', '[]'::jsonb)) excel_code
-        where upper(trim(excel_code)) = upper(trim(coalesce(nullif(oi.main_sku, ''), oi.sku)))
-      )
-    order by alias.id
-    limit 1
-  ) psku_alias on true
+  ${SHIPPING_ALIAS_JOIN}
   left join product_listings listing on listing.id = oi.listing_id
   where oi.order_id=o.id
 ), '[]'::jsonb) as items`;
