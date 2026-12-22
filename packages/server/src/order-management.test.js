@@ -1508,6 +1508,7 @@ class ManualEditDb {
         subtotal: params[4] ?? this.order.subtotal,
         total: params[5] ?? this.order.total,
         promised_shipping_at: params[6] ?? this.order.promised_shipping_at,
+        shipping_amount: params[7] ?? this.order.shipping_amount,
       };
       return { rows: [this.order] };
     }
@@ -1566,6 +1567,34 @@ test('no edita una venta anulada o devuelta', async () => {
     updateManualOrder(91, {}, new ManualEditDb({ fulfillmentStatus: 'returned' })),
     /No se puede editar un pedido anulado o devuelto/,
   );
+});
+
+test('poner el costo de un envío Express suma al total y reemplaza el desglose de la zona', async () => {
+  const db = new ManualEditDb();
+  db.order.shipping = { type: 'envio', carrier: 'nosotros', address: 'Av. Perú 100', lat: -12.05, lng: -77.05, districtAmount: 10, distanceAmount: 0, priceZone: 'Cerca' };
+  db.order.shipping_amount = 10;
+  db.order.total = 110;
+  const result = await updateManualOrder(91, { shippingAmount: 25.5 }, db);
+  assert.equal(result.shippingAmount, 25.5);
+  assert.equal(result.subtotal, 100);
+  assert.equal(result.total, 125.5);
+  assert.equal(result.shipping.districtAmount, undefined);
+  assert.equal(result.shipping.priceZone, undefined);
+
+  const otraEdicion = await updateManualOrder(91, { shipping: { reference: 'Portón azul' } }, db);
+  assert.equal(otraEdicion.shippingAmount, 25.5);
+  assert.equal(otraEdicion.total, 125.5);
+
+  const gratis = await updateManualOrder(91, { shippingAmount: 0 }, db);
+  assert.equal(gratis.shippingAmount, 0);
+  assert.equal(gratis.total, 100);
+});
+
+test('rechaza un costo de envío negativo o en un recojo', async () => {
+  await assert.rejects(updateManualOrder(91, { shippingAmount: 10 }, new ManualEditDb()), /Solo un envío/);
+  const db = new ManualEditDb();
+  db.order.shipping = { type: 'envio', carrier: 'shaloom', address: 'Av. Perú 100' };
+  await assert.rejects(updateManualOrder(91, { shippingAmount: -1 }, db), /no puede ser negativo/);
 });
 
 test('rechaza una línea que no pertenece a la venta', async () => {

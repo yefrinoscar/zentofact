@@ -691,6 +691,7 @@ const apiHttp = {
       reference?: string;
     };
     deliveryDate?: string;
+    shippingAmount?: number;
     items?: Array<{ id: number; quantity: number; unitPrice: number }>;
   }) => req(`/order-management/orders/${id}`, {
     method: 'PATCH',

@@ -81,3 +81,13 @@ test('el envío conserva el repartidor y la razón social solo en RUC', () => {
   assert.equal(payload.customer.documentType, '6');
   assert.equal(payload.customer.legalName, 'Mesa SAC');
 });
+
+test('el costo de envío solo viaja cuando se edita y acepta coma decimal', () => {
+  const envio = { ...baseDraft, deliveryType: 'envio', carrier: 'nosotros' };
+  assert.equal('shippingAmount' in buildManualOrderEditPayload(envio), false);
+  assert.equal(buildManualOrderEditPayload({ ...envio, shippingAmount: '15,50' }).shippingAmount, 15.5);
+  assert.equal(buildManualOrderEditPayload({ ...envio, shippingAmount: '' }).shippingAmount, 0);
+  for (const shippingAmount of ['-1', 'abc']) {
+    assert.equal(validateManualOrderEdit({ ...envio, shippingAmount }), 'Escribe un costo de envío válido.');
+  }
+});
