@@ -210,9 +210,9 @@ const SUGGESTION_BLOCKERS = {
   pickup: 'El pedido es de recojo en tienda: no lleva courier.',
   express: 'Los productos del pedido son Express: salen con nuestra movilidad, no por Dinsides.',
   mixed: 'El pedido mezcla productos Courier y Express: despáchalo a mano.',
-  untyped: 'Los productos del pedido no tienen Tipo de envío. Márcalos como Courier en Productos.',
+  untyped: 'Revisa el Tipo de envío de los productos antes de elegir el reparto.',
   provincia: 'Dinsides solo se crea desde aquí para Lima y Callao.',
-  no_rule: 'La tienda no tiene a Dinsides como courier de Lima. Configúralo en Empresas → Canales → tienda → Envío.',
+  no_rule: 'Falta configurar el courier para este destino en Empresas → Canales → tienda → Envío.',
 };
 
 /** Por qué la convención de envío no manda este pedido a Dinsides, o null. */

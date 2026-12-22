@@ -67,3 +67,24 @@ test('valida y normaliza los couriers de una tienda', () => {
   assert.deepEqual(storeShippingCouriers({ lima: 'dhl', provincia: 'olva' }), { lima: null, provincia: 'olva' });
   assert.deepEqual(storeShippingCouriers(undefined), { lima: null, provincia: null });
 });
+
+test('provincia respeta el tipo de producto antes de elegir transportista', () => {
+  const suggest = (...types) => suggestStoreCourier({
+    shipping: { type: 'envio', zone: 'provincia' },
+    items: types.map(shippingType => ({ shippingType })),
+    couriers: LIMBO,
+  });
+  assert.deepEqual(suggest('express', 'courier'), { carrier: null, reason: 'mixed' });
+  assert.deepEqual(suggest(null), { carrier: null, reason: 'untyped' });
+  assert.deepEqual(suggest('express', null), { carrier: null, reason: 'untyped' });
+  assert.deepEqual(suggest('courier', null), { carrier: 'shaloom', reason: 'provincia' });
+});
+
+test('LIMBO con solo Lima configurada: la provincia no hereda Dinsides y Express no necesita regla', () => {
+  const suggest = (region, shippingType) => suggestStoreCourier({
+    shipping: { type: 'envio', region }, items: [{ shippingType }], couriers: { lima: 'dinsides' },
+  });
+  assert.deepEqual(suggest('Lima Metropolitana', 'courier'), { carrier: 'dinsides', reason: 'courier' });
+  assert.deepEqual(suggest('Lima Provincias', 'courier'), { carrier: null, reason: 'no_rule' });
+  assert.deepEqual(suggest('Arequipa', 'express'), { carrier: 'nosotros', reason: 'express' });
+});

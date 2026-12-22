@@ -78,7 +78,7 @@ export function medusaOrderNumber(order) {
   return order?.display_id != null ? `#${order.display_id}` : String(order?.id || '');
 }
 
-const LIMA_PROVINCES = ['lima-metropolitana', 'callao', 'lima-metropolitana-y-callao'];
+const LIMA_PROVINCES = ['lima', 'lima-metropolitana', 'callao', 'lima-metropolitana-y-callao'];
 
 function slug(value) {
   return clean(value).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, '-');

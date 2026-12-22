@@ -1,24 +1,31 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { useMutation } from '@tanstack/react-query';
-import { CalendarClock, ExternalLink, Hash, Link2, Loader2, MapPin, Printer, Receipt, Truck } from 'lucide-react';
+import { AlertCircle, Ban, CalendarClock, ExternalLink, Hash, Link2, Loader2, MapPin, MessageSquareText, Printer, Receipt, Truck } from 'lucide-react';
 import api from '../../lib/api';
 import {
   canLinkDinsidesShipment,
   dinsidesAutoError,
+  dinsidesCancellation,
+  dinsidesCancelledByLabel,
   dinsidesScheduledAt,
   dinsidesScheduleLabel,
   DINSIDES_STATE_LABELS,
   DINSIDES_TURNO_LABELS,
   dinsidesStateTone,
   dinsidesTimeline,
+  dinsidesUnconfirmedCreation,
   formatPrice,
   formatShippingDate,
+  isDinsidesNeverCreated,
   type DinsidesLinkResult,
+  type DinsidesPendingCancellation,
   type DinsidesShipment,
   type DinsidesState,
+  type DinsidesUnconfirmedCreation,
 } from '../../lib/dinsides';
 import { useDinsidesInboxAccounts } from '../DinsidesShipmentControl';
 import { openPdfPreviewTab, PDF_POPUP_BLOCKED_COPY, showPdfInTab } from '../../lib/logistics-inbox';
+import { Alert, AlertDescription, AlertTitle } from '../ui/alert';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog';
@@ -56,6 +63,23 @@ function stateLabel(state: DinsidesState) {
   return DINSIDES_STATE_LABELS[state] || state;
 }
 
+/** El pedido se canceló sin saber si Dinsides llegó a crear el envío. */
+function UnconfirmedCreationNotice({ creation }: { creation: DinsidesUnconfirmedCreation }) {
+  if (creation.status === 'pendiente') {
+    return <PropertyRow icon={<Truck />} label="Creación">Comprobando en Dinsides si el envío se creó</PropertyRow>;
+  }
+  return (
+    <Alert variant="destructive" className="mx-2 mb-2 w-auto rounded-md">
+      <AlertCircle />
+      <AlertTitle>No se pudo confirmar si el envío se creó</AlertTitle>
+      <AlertDescription className="[&_p:not(:last-child)]:mb-1">
+        <p>Revísalo en Dinsides y anúlalo si existe, para que el paquete no salga.</p>
+        {creation.referencia && <p>Referencia: {creation.referencia}</p>}
+      </AlertDescription>
+    </Alert>
+  );
+}
+
 /**
  * «Envío Dinsides» en el resumen del pedido: código, estado, salida, costo y la
  * línea de tiempo de `metadata.dinsides`. Solo para envíos de Dinsides.
@@ -63,11 +87,20 @@ function stateLabel(state: DinsidesState) {
 export function DinsidesTrackingSection({
   orderId,
   shipment,
+  pendingCancellation,
+  unconfirmedCreation,
+  orderCancelled,
   renderCode,
   onError,
 }: {
   orderId: number;
   shipment: DinsidesShipment;
+  /** El pedido se canceló y el envío sigue abierto en Dinsides. */
+  pendingCancellation: DinsidesPendingCancellation | null;
+  /** El envío guardado está anulado y otro posterior quedó sin confirmar. */
+  unconfirmedCreation: DinsidesUnconfirmedCreation | null;
+  /** Con el pedido cancelado no se imprime la etiqueta. */
+  orderCancelled: boolean;
   /** Muestra el código (el detalle pasa su valor copiable). */
   renderCode: (code: string) => ReactNode;
   onError: (message: string) => void;
@@ -75,6 +108,7 @@ export function DinsidesTrackingSection({
   const [printing, setPrinting] = useState(false);
   const timeline = dinsidesTimeline(shipment);
   const cancelled = shipment.estado === 'anulado';
+  const cancellation = dinsidesCancellation(shipment);
   const previous = (shipment.historial || []).filter((item) => item?.codigo);
   const departure = [
     formatShippingDate(shipment.fechaEnvio) ? `Sale ${formatShippingDate(shipment.fechaEnvio)}` : '',
@@ -104,7 +138,7 @@ export function DinsidesTrackingSection({
           {shipment.modo === 'test' && (
             <Badge variant="outline" className="rounded-md border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">Modo prueba</Badge>
           )}
-          {!cancelled && (
+          {!cancelled && !orderCancelled && (
             <Button type="button" size="sm" variant="outline" onClick={() => void printLabel()} disabled={printing}>
               {printing ? <Loader2 className="animate-spin" data-icon="inline-start" /> : <Printer data-icon="inline-start" />}
               Etiqueta
@@ -113,6 +147,17 @@ export function DinsidesTrackingSection({
         </>
       )}
     >
+      {unconfirmedCreation && <UnconfirmedCreationNotice creation={unconfirmedCreation} />}
+      {pendingCancellation?.status === 'revision' && (
+        <Alert variant="destructive" className="mx-2 mb-2 w-auto rounded-md">
+          <AlertCircle />
+          <AlertTitle>Dinsides no aceptó la anulación</AlertTitle>
+          <AlertDescription className="[&_p:not(:last-child)]:mb-1">
+            <p>El pedido está cancelado, pero el envío sigue activo. Comunícate con Dinsides para que el paquete no salga.</p>
+            {pendingCancellation.error && <p>Respuesta: {pendingCancellation.error}</p>}
+          </AlertDescription>
+        </Alert>
+      )}
       <PropertyRow icon={<Hash />} label="Código">
         <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
           {renderCode(shipment.codigo)}
@@ -129,6 +174,25 @@ export function DinsidesTrackingSection({
           <span className="font-medium">{stateLabel(shipment.estado)}</span>
         </span>
       </PropertyRow>
+      {pendingCancellation && pendingCancellation.status !== 'revision' && (
+        <PropertyRow icon={<Ban />} label="Anulación" align="start">
+          {pendingCancellation.status === 'pendiente' ? (
+            <>
+              Zentofact sigue intentando anular el envío en Dinsides
+              {pendingCancellation.error && <span className="block text-xs text-muted-foreground">Último error: {pendingCancellation.error}</span>}
+            </>
+          ) : 'Anulación en Dinsides pendiente'}
+        </PropertyRow>
+      )}
+      {cancellation && (
+        <PropertyRow icon={<Ban />} label="Anulado por" align="start">
+          {dinsidesCancelledByLabel(cancellation) || <EmptyValue>Sin dato</EmptyValue>}
+          {cancellation.origin === 'dinsides' && (
+            <span className="block text-xs text-muted-foreground">Se anuló en Dinsides o desde su panel, no desde Zentofact</span>
+          )}
+        </PropertyRow>
+      )}
+      {cancellation?.reason && <PropertyRow icon={<MessageSquareText />} label="Motivo">{cancellation.reason}</PropertyRow>}
       <PropertyRow icon={<CalendarClock />} label="Salida">{departure || <EmptyValue>Sin fecha</EmptyValue>}</PropertyRow>
       <PropertyRow icon={<Receipt />} label="Costo Dinsides">
         {shipment.precio ? <span className="tabular-nums">{formatPrice(shipment.precio)}</span> : <EmptyValue>Sin costo</EmptyValue>}
@@ -208,6 +272,17 @@ export function DinsidesLinkSection({
   if (scheduled) return (
     <PropertySection id="order-dinsides" title="Envío Dinsides">
       <PropertyRow icon={<Truck />} label="Estado">{dinsidesScheduleLabel(scheduled)}</PropertyRow>
+    </PropertySection>
+  );
+  const unconfirmed = dinsidesUnconfirmedCreation(order);
+  if (unconfirmed) return (
+    <PropertySection id="order-dinsides" title="Envío Dinsides">
+      <UnconfirmedCreationNotice creation={unconfirmed} />
+    </PropertySection>
+  );
+  if (isDinsidesNeverCreated(order)) return (
+    <PropertySection id="order-dinsides" title="Envío Dinsides">
+      <PropertyRow icon={<Truck />} label="Estado">No se creó, el pedido está cancelado</PropertyRow>
     </PropertySection>
   );
   const autoError = dinsidesAutoError(order);

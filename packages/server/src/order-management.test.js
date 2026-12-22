@@ -1542,6 +1542,14 @@ test('corrige cliente, entrega y fecha de una venta manual', async () => {
   assert.equal(db.events[0].source, 'manual');
 });
 
+test('editar el reparto conserva la marca de un alta Dinsides sin respuesta', async () => {
+  const db = new ManualEditDb();
+  const altaSinConfirmar = { en: '2026-10-01T15:00:00.000Z', referencia: 'V-91' };
+  db.order.metadata = { ...db.order.metadata, dinsidesAuto: { programadoPara: '2026-10-01T15:00:00.000Z', altaSinConfirmar } };
+  const result = await updateManualOrder(91, { shipping: { type: 'envio', carrier: 'shaloom', address: 'Av. Perú 100' } }, db);
+  assert.deepEqual(result.metadata.dinsidesAuto, { altaSinConfirmar });
+});
+
 test('no edita pedidos que no son venta manual', async () => {
   await assert.rejects(
     updateManualOrder(91, {}, new ManualEditDb({ channelCode: 'falabella' })),
@@ -1604,4 +1612,25 @@ test('la comisión del vendedor usa lo registrado en el Pedido, no el catálogo 
   assert.match(sql, /o\.salesperson_commission_percent/);
   assert.doesNotMatch(sql, /products/);
   assert.doesNotMatch(sql, /u\.commission_percent/);
+});
+
+test('el detalle calcula el reparto actual aunque haya un intento anterior de Dinsides', async () => {
+  const shipping = { type: 'envio', zone: 'lima' };
+  const item = { shipping_type: 'courier' };
+  const db = {
+    async query(sql) {
+      if (sql.includes('from orders o')) return { rows: [{
+        id: 88, channel_code: 'external', shipping,
+        shipping_couriers: { lima: 'dinsides', provincia: 'shaloom' },
+        metadata: { dinsidesAuto: { final: true, error: 'La tienda no tiene a Dinsides como courier de Lima.' } },
+      }] };
+      if (sql.includes('from order_items oi')) return { rows: [item] };
+      return { rows: [] };
+    },
+  };
+  assert.deepEqual((await getOrder(88, db)).courierSuggestion, { carrier: 'dinsides', reason: 'courier' });
+  shipping.zone = 'provincia';
+  assert.deepEqual((await getOrder(88, db)).courierSuggestion, { carrier: 'shaloom', reason: 'provincia' });
+  item.shipping_type = 'express';
+  assert.deepEqual((await getOrder(88, db)).courierSuggestion, { carrier: 'nosotros', reason: 'express' });
 });

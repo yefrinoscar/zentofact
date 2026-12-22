@@ -186,6 +186,9 @@ class ManualCancelDb extends InventoryDb {
     const compact = sql.replace(/\s+/g, ' ').trim();
     if (compact.startsWith('select o.*, ch.code')) return { rows: this.order ? [{ ...this.order }] : [] };
     if (compact.startsWith('select a.*, ch.code')) return { rows: [{ id: 22, channel_code: 'manual', settings: {} }] };
+    if (compact.startsWith('select d.*, c.tipo_documento')) {
+      return { rows: this.boletaStatus && compact.includes('from boletas ') ? [{ id: 1, estado_sunat: this.boletaStatus }] : [] };
+    }
     if (compact.includes('from system_settings')) return { rows: [] };
     if (compact.startsWith("update orders set order_status='cancelled'")) {
       this.order = { ...this.order, order_status: 'cancelled', fulfillment_status: 'cancelled',
@@ -248,6 +251,38 @@ test('cancelar rechaza marketplaces, devoluciones y fallos sin modificar stock',
   const db = new ManualCancelDb();
   db.order = null;
   assert.equal(await cancelManualOrder(91, {}, db), null);
+});
+
+test('el vendedor cancela solo su venta, sin pago, comprobante ni paquete en camino', async () => {
+  const ownSale = (order = {}, boletaStatus = null) => {
+    const db = new ManualCancelDb();
+    Object.assign(db.order, { created_by: 'luisa', payment_status: 'pending', document_status: 'not_requested', ...order });
+    db.boletaStatus = boletaStatus;
+    return db;
+  };
+  const cancel = (db, ownerUserId = 'luisa') => cancelManualOrder(91, { actorUserId: ownerUserId, ownerUserId }, db);
+
+  const db = ownSale({ metadata: { dinsides: { codigo: 'A', estado: 'registrado' } } });
+  assert.equal((await cancel(db)).orderStatus, 'cancelled');
+  assert.equal(db.events[0].actor, 'luisa');
+  assert.equal(db.reserved, 0);
+  assert.equal((await cancel(ownSale({}, 'ANULADO'))).orderStatus, 'cancelled');
+
+  for (const [blocked, message] of [
+    [ownSale({ payment_status: 'paid' }), /pago registrado/],
+    [ownSale({ fulfillment_status: 'shipped' }), /courier/],
+    [ownSale({ metadata: { dinsides: { codigo: 'A', estado: 'en_preparacion' } } }), /courier/],
+    [ownSale({ document_status: 'accepted' }), /comprobante/],
+    [ownSale({}, 'ACEPTADO'), /comprobante/],
+  ]) {
+    await assert.rejects(cancel(blocked), message);
+    assert.equal(blocked.order.order_status, 'confirmed');
+    assert.equal(blocked.events.length, 0);
+  }
+
+  const foreign = ownSale();
+  assert.equal(await cancel(foreign, 'otra'), null);
+  assert.equal(foreign.order.order_status, 'confirmed');
 });
 
 test('el historial muestra la conciliación autoritativa y los movimientos posteriores', async () => {

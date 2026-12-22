@@ -109,11 +109,11 @@ Entrega con movilidad de la bodega. Se muestra como el repartidor Express y se g
 _Avoid_: Movilidad propia as stored id, Nosotros as label
 
 **Tipo de envío**:
-Lo que necesita un Producto para salir en Lima: Courier (el courier de Lima de cada tienda, como Dinsides en LIMBO) o Express (Envío propio). Si está vacío, el courier se elige al despachar. Es del Producto y no menciona tiendas. Zentofact lo copia a la tienda Medusa (`metadata.shipping_type` del producto): LIMBO cobra el envío a Lima y Callao S/ 10 si todo el carrito es Courier y S/ 20 si no; provincia, S/ 20.
+Lo que necesita un Producto para salir en Lima o provincia: Courier (el courier de Lima de cada tienda, como Dinsides en LIMBO) o Express (Envío propio). Si está vacío, el courier se elige al despachar. Es del Producto y no menciona tiendas. Zentofact lo copia a la tienda Medusa (`metadata.shipping_type` del producto): LIMBO cobra el envío a Lima y Callao S/ 10 si todo el carrito es Courier y S/ 20 si no; provincia, S/ 20.
 _Avoid_: courier del producto, Dinsides como tipo
 
 **Courier de la tienda**:
-Courier con el que una tienda web cumple los productos Courier en Lima y todo lo que va a provincia. Se configura en cada tienda (Empresas → Canales). Con el Tipo de envío del Producto, Zentofact sugiere el transportista al marcar Enviado. Al cliente se le muestra el plazo, no el courier.
+Transportista que la tienda asigna a los productos Courier según el destino (Lima y Callao o provincia). Los pedidos íntegramente Express salen con movilidad propia en ambas zonas. Si se mezclan Courier y Express o ningún producto tiene tipo, el operador elige el reparto. Se configura en cada tienda (Empresas → Canales). Con el Tipo de envío del Producto, Zentofact sugiere el transportista al marcar Enviado. Al cliente se le muestra el plazo, no el courier.
 _Avoid_: courier global, transportista fijo
 
 **Zona de envío**:

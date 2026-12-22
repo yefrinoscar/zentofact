@@ -56,6 +56,9 @@ export type DinsidesShipmentOptions = {
 /** Un paso de la línea de tiempo del envío (`metadata.dinsides.estados`). */
 export type DinsidesStateEvent = { estado: DinsidesState; en: string; fuente: 'zentofact' | 'dinsides' | 'simulado' };
 
+/** Desde dónde se anuló el envío. */
+export type DinsidesCancelOrigin = 'zentofact' | 'dinsides';
+
 /** Envío anterior anulado que quedó en `metadata.dinsides.historial`. */
 export type DinsidesPreviousShipment = { codigo: string; estado?: DinsidesState; anuladoEn?: string | null };
 
@@ -74,6 +77,14 @@ export type DinsidesShipment = {
   creadoEn?: string;
   creadoPor?: string | null;
   anuladoEn?: string;
+  /** Nombre o correo de quien anuló, «Dinsides automático» o «Dinsides». Sin garantía en envíos viejos. */
+  anuladoPor?: string | null;
+  anuladoPorNombre?: string | null;
+  anuladoOrigen?: DinsidesCancelOrigin;
+  /** Zentofact lo anuló porque se canceló el pedido. */
+  anulacionAutomatica?: boolean;
+  motivoAnulacion?: string | null;
+  motivoAnulacionNombre?: string | null;
   estados?: DinsidesStateEvent[];
   historial?: DinsidesPreviousShipment[];
   /** Página pública de seguimiento (https://dinsides.com/seguimiento/<código>); no existe para `TEST-…`. */
@@ -163,7 +174,53 @@ export function isManualDinsidesDelivery(order: OrderLike) {
     && (hasActiveDinsidesShipment(order) || (order.shipping?.type === 'envio' && order.shipping.carrier === 'dinsides'));
 }
 
+export function isCancelledOrder(order: OrderLike) {
+  return order.orderStatus === 'cancelled' || order.fulfillmentStatus === 'cancelled';
+}
+
+type DinsidesAutoMeta = {
+  /** Se pidió crear el envío y no llegó la respuesta: puede existir en Dinsides. */
+  altaSinConfirmar?: { en?: string; referencia?: string } | null;
+  anulacion?: { estado?: string; codigo?: string | null; error?: string | null } | null;
+};
+
+function autoMeta(order: OrderLike): DinsidesAutoMeta {
+  const auto = order.metadata?.dinsidesAuto;
+  return auto && typeof auto === 'object' ? auto as DinsidesAutoMeta : {};
+}
+
+export type DinsidesUnconfirmedCreation = { status: 'pendiente' | 'revision'; referencia: string | null };
+
+/** Pedido cancelado sin envío vigente guardado, pero que puede tener uno creado en Dinsides. */
+export function dinsidesUnconfirmedCreation(order: OrderLike): DinsidesUnconfirmedCreation | null {
+  if (!isCancelledOrder(order) || hasActiveDinsidesShipment(order)) return null;
+  const { altaSinConfirmar, anulacion } = autoMeta(order);
+  const open = anulacion?.estado === 'pendiente' || anulacion?.estado === 'revision';
+  // Con un envío anterior ya anulado, una marca con código habla de ese envío, no del que falta confirmar.
+  const marker = open && (!anulacion?.codigo || !dinsidesShipmentOf(order)) ? anulacion : null;
+  if (!altaSinConfirmar && !marker) return null;
+  return {
+    status: marker?.estado === 'revision' ? 'revision' : 'pendiente',
+    referencia: altaSinConfirmar?.referencia?.trim() || null,
+  };
+}
+
+/** Pedido cancelado con reparto Dinsides cuyo envío nunca se creó. */
+export function isDinsidesNeverCreated(order: OrderLike) {
+  return isCancelledOrder(order) && isManualDinsidesDelivery(order) && !dinsidesShipmentOf(order)
+    && !dinsidesUnconfirmedCreation(order);
+}
+
+/** El detalle abierto se recarga solo: algo de Dinsides puede cambiar. En revisión ya depende del operador. */
+export function shouldRefreshDinsides(order: OrderLike) {
+  const unconfirmed = dinsidesUnconfirmedCreation(order);
+  if (unconfirmed) return unconfirmed.status === 'pendiente';
+  if (dinsidesPendingCancellation(order)?.status === 'revision') return false;
+  return Boolean(dinsidesScheduledAt(order)) || hasActiveDinsidesShipment(order);
+}
+
 export function dinsidesScheduledAt(order: OrderLike): string | null {
+  if (isCancelledOrder(order)) return null;
   if (!isManualDinsidesDelivery(order) || dinsidesShipmentOf(order)) return null;
   const auto = order.metadata?.dinsidesAuto;
   if (!auto || typeof auto !== 'object' || ('final' in auto && auto.final === true)) return null;
@@ -240,6 +297,119 @@ export function dinsidesReadySuccessCopy(order: { externalOrderNumber?: string |
 export function canCancelDinsidesShipment(order: OrderLike) {
   const shipment = dinsidesShipmentOf(order);
   return Boolean(shipment && OPEN_STATES.includes(shipment.estado));
+}
+
+/** Actor que guarda el servidor cuando el proceso automático crea o anula un envío. */
+const AUTO_ACTOR = 'Dinsides automático';
+
+/** Nombre o correo legible; descarta los ids internos de usuario. */
+function readableActor(value: unknown): string | null {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!text || text === AUTO_ACTOR || /^\d+$/.test(text) || /^[A-Za-z0-9_-]{16,}$/.test(text)) return null;
+  return text;
+}
+
+export type DinsidesCancellation = {
+  /** null: el registro no dice desde dónde se anuló. */
+  origin: DinsidesCancelOrigin | null;
+  automatic: boolean;
+  actor: string | null;
+  reason: string | null;
+};
+
+function cancelOrigin(shipment: DinsidesShipment): DinsidesCancelOrigin | null {
+  if (shipment.anuladoOrigen === 'dinsides' || shipment.anuladoOrigen === 'zentofact') return shipment.anuladoOrigen;
+  // `estados` tal cual: dinsidesTimeline completa la fuente de los envíos viejos y no sirve como prueba.
+  const source = Array.isArray(shipment.estados)
+    ? shipment.estados.filter((event) => event?.estado === 'anulado').at(-1)?.fuente
+    : undefined;
+  if (shipment.anuladoPor === 'Dinsides' || source === 'dinsides') return 'dinsides';
+  if (shipment.anuladoPor || source === 'zentofact') return 'zentofact';
+  return null;
+}
+
+/** Desde dónde y por quién se anuló el envío, también en envíos sin `anuladoOrigen`. Null si no está anulado. */
+export function dinsidesCancellation(shipment: DinsidesShipment | null | undefined): DinsidesCancellation | null {
+  if (shipment?.estado !== 'anulado') return null;
+  const origin = cancelOrigin(shipment);
+  const ours = origin === 'zentofact';
+  return {
+    origin,
+    automatic: ours && (shipment.anulacionAutomatica === true || shipment.anuladoPor === AUTO_ACTOR),
+    actor: ours ? readableActor(shipment.anuladoPorNombre) || readableActor(shipment.anuladoPor) : null,
+    reason: shipment.motivoAnulacionNombre?.trim() || null,
+  };
+}
+
+/** Texto de «Anulado por», o null si no se sabe. */
+export function dinsidesCancelledByLabel({ origin, automatic, actor }: Pick<DinsidesCancellation, 'origin' | 'automatic' | 'actor'>) {
+  if (origin === 'dinsides') return 'Dinsides';
+  if (origin !== 'zentofact') return null;
+  if (automatic) return ['Zentofact, al cancelar el pedido', actor].filter(Boolean).join(' · ');
+  return actor ? `${actor}, desde Zentofact` : 'Desde Zentofact';
+}
+
+export type DinsidesPendingCancellation = { status: 'pendiente' | 'revision' | 'sin_intento'; error: string | null };
+
+/** Pedido cancelado cuyo envío sigue abierto en Dinsides: cómo va la anulación. */
+export function dinsidesPendingCancellation(order: OrderLike): DinsidesPendingCancellation | null {
+  const shipment = dinsidesShipmentOf(order);
+  if (!shipment || !isCancelledOrder(order) || !OPEN_STATES.includes(shipment.estado)) return null;
+  const marker = autoMeta(order).anulacion;
+  // Una marca de otro envío del mismo pedido no dice nada de este.
+  if (!marker || (marker.codigo && marker.codigo !== shipment.codigo)
+    || (marker.estado !== 'pendiente' && marker.estado !== 'revision')) return { status: 'sin_intento', error: null };
+  return { status: marker.estado, error: typeof marker.error === 'string' && marker.error.trim() ? marker.error.trim() : null };
+}
+
+/** Aviso del diálogo «Cancelar pedido» cuando la venta tiene un envío abierto en Dinsides. */
+export function dinsidesCancelOrderNotice(order: OrderLike): string | null {
+  const shipment = dinsidesShipmentOf(order);
+  if (!shipment || !OPEN_STATES.includes(shipment.estado)) return null;
+  const notice = `También se anulará el envío ${shipment.codigo} en Dinsides.`;
+  if (shipment.estado === 'registrado') return notice;
+  return `${notice} Ya está ${DINSIDES_STATE_LABELS[shipment.estado].toLowerCase()}: Dinsides puede no aceptar la anulación.`;
+}
+
+type DinsidesOrderEvent = {
+  eventType: string;
+  actorName?: string | null;
+  actorUserId?: string | null;
+  payload?: Record<string, unknown> | null;
+};
+
+/** Título, autor y detalle de un evento de Dinsides en la actividad del pedido; null si el evento es de otro tipo. */
+export function dinsidesEventView(event: DinsidesOrderEvent): { title: string; actor: string; detail: string | null } | null {
+  const payload = event.payload || {};
+  const text = (key: string) => (typeof payload[key] === 'string' ? (payload[key] as string).trim() : '');
+  const user = readableActor(event.actorName) || readableActor(event.actorUserId);
+  const automatic = payload.automatico === true || event.actorUserId === AUTO_ACTOR;
+  // Un id sin nombre es una persona; sin autor, lo hizo el proceso automático.
+  const actor = user || (event.actorUserId && !automatic ? 'Usuario' : 'Zentofact, automático');
+  const detail = [text('codigo'), text('motivoNombre')].filter(Boolean).join(' · ') || null;
+  switch (event.eventType) {
+    case 'order.dinsides_created':
+      return { title: 'Envío Dinsides creado', actor, detail };
+    case 'order.dinsides_linked':
+      return { title: 'Envío Dinsides asociado', actor, detail };
+    case 'order.dinsides_cancelled': {
+      const by = text('origen') === 'dinsides' ? 'Dinsides'
+        : automatic ? dinsidesCancelledByLabel({ origin: 'zentofact', automatic, actor: user }) : null;
+      return { title: 'Envío Dinsides anulado', actor: by || actor, detail };
+    }
+    case 'order.dinsides_state': {
+      const state = text('estado') as DinsidesState;
+      const label = DINSIDES_STATE_LABELS[state]?.toLowerCase();
+      const fromDinsides = text('origen') ? text('origen') === 'dinsides' : text('fuente') === 'dinsides';
+      return {
+        title: state === 'anulado' ? 'Envío Dinsides anulado' : label ? `Envío Dinsides: ${label}` : 'Estado de Dinsides actualizado',
+        actor: fromDinsides ? 'Dinsides' : actor,
+        detail,
+      };
+    }
+    default:
+      return null;
+  }
 }
 
 export function dinsidesStateLabel(shipment: DinsidesShipment) {
@@ -321,5 +491,16 @@ export function dinsidesKeyError(value: string) {
 export function dinsidesAutoError(order: OrderLike): string | null {
   const auto = order?.metadata?.dinsidesAuto;
   if (!auto || typeof auto !== 'object' || !('final' in auto) || auto.final !== true) return null;
-  return 'error' in auto && typeof auto.error === 'string' ? auto.error : null;
+  if (!('error' in auto) || typeof auto.error !== 'string') return null;
+  const message = auto.error;
+  // Pedidos anteriores guardaban la regla de reparto del primer intento como error definitivo.
+  if (order.channelCode === 'external' && [
+    'La tienda no tiene a Dinsides como courier de Lima.',
+    'El courier de Lima de esta tienda no es Dinsides.',
+    'Dinsides solo se crea desde aquí para Lima y Callao.',
+    'Los productos del pedido son Express:',
+    'El pedido mezcla productos Courier y Express:',
+    'Los productos del pedido no tienen Tipo de envío.',
+  ].some((prefix) => message.startsWith(prefix))) return null;
+  return message;
 }

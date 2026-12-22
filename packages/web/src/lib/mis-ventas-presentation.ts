@@ -1,6 +1,8 @@
 import { needsDigitalPayment, paymentRecipientLabel } from './registrar-venta.ts';
 import { paymentProofPreview } from './payment-proof.ts';
 import { isCollectOnDelivery } from './store-channel.ts';
+import { dinsidesCancelOrderNotice } from './dinsides.ts';
+import { salespersonCancelBlocker } from './manual-order-cancellation.ts';
 
 const PAYMENT_METHOD_LABELS: Record<string, string> = {
   despues: 'Después',
@@ -67,7 +69,12 @@ export type SalespersonSale = {
   customer?: { name?: string | null } | null;
   total?: number | null;
   commission?: number | null;
+  orderStatus?: string | null;
+  paymentStatus?: string | null;
+  fulfillmentStatus?: string | null;
+  documentStatus?: string | null;
   metadata?: {
+    dinsides?: { codigo?: string | null; estado?: string | null } | null;
     paymentMethod?: string | null;
     collectOnDelivery?: { carrier?: string | null; amount?: number | null } | null;
     receivedBy?: string | null;
@@ -354,6 +361,8 @@ export function saleListRow(order: SalespersonSale, commissionPercent = 0) {
     proofName: proof.name,
     proofUrl: proof.dataUrl,
     date: saleDateLabel(order.orderedAt || order.createdAt),
+    cancelBlocker: salespersonCancelBlocker({ ...order, shipmentState: order.metadata?.dinsides?.estado }),
+    cancelNotice: dinsidesCancelOrderNotice(order),
   };
 }
 

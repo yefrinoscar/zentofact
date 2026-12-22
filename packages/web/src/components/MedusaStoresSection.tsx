@@ -443,11 +443,11 @@ export function MedusaStoreDetail({ companyId, store, pollingEnabled }: { compan
         {store.active && (
           <Section title="Envío">
             <p className="text-xs text-muted-foreground">
-              Courier con el que esta tienda despacha. Los productos Express salen con nuestra movilidad en Lima.
+              Los productos Courier usan el transportista del destino. Los Express salen con nuestra movilidad en Lima y provincia.
             </p>
             <div className="grid gap-3 md:grid-cols-2">
               <label className="block text-sm">
-                <FieldLabel>Productos Courier en Lima</FieldLabel>
+                <FieldLabel>Productos Courier en Lima y Callao</FieldLabel>
                 <CourierSelect
                   value={store.shippingCouriers?.lima ?? null}
                   disabled={busy}
@@ -455,7 +455,7 @@ export function MedusaStoreDetail({ companyId, store, pollingEnabled }: { compan
                 />
               </label>
               <label className="block text-sm">
-                <FieldLabel>Provincia</FieldLabel>
+                <FieldLabel>Productos Courier en provincia</FieldLabel>
                 <CourierSelect
                   value={store.shippingCouriers?.provincia ?? null}
                   disabled={busy}
