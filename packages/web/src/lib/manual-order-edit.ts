@@ -24,10 +24,16 @@ export type ManualOrderEditDraft = {
   district?: string;
   reference: string;
   deliveryDate: string;
+  /** Solo viaja cuando se edita; vacío equivale a no cobrar envío. */
+  shippingAmount?: string;
   lines: ManualOrderEditLine[];
 };
 
 const DIGITS_ONLY = /\D/g;
+
+function shippingAmountNumber(value: string) {
+  return Number(value.trim().replace(',', '.'));
+}
 
 function digits(value: string) {
   return String(value || '').replace(DIGITS_ONLY, '');
@@ -40,6 +46,10 @@ export function validateManualOrderEdit(
   if (requireDeliveryDate && !String(draft.deliveryDate || '').trim()) return 'Indica la fecha de entrega.';
   if (draft.deliveryType === 'envio' && !String(draft.carrier || '').trim()) {
     return 'Elige el repartidor del envío.';
+  }
+  if (draft.shippingAmount !== undefined) {
+    const amount = shippingAmountNumber(draft.shippingAmount);
+    if (!Number.isFinite(amount) || amount < 0) return 'Escribe un costo de envío válido.';
   }
   if (!draft.lines.length) return 'La venta necesita al menos un producto.';
   for (const line of draft.lines) {
@@ -76,6 +86,9 @@ export function buildManualOrderEditPayload(draft: ManualOrderEditDraft) {
       reference: String(draft.reference || '').trim(),
     },
     deliveryDate: String(draft.deliveryDate || '').trim(),
+    ...(draft.shippingAmount !== undefined && envio
+      ? { shippingAmount: Math.round(shippingAmountNumber(draft.shippingAmount) * 100) / 100 }
+      : {}),
     items: draft.lines.map((line) => ({
       id: line.id,
       quantity: Number(line.quantity),

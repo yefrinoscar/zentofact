@@ -209,6 +209,7 @@ type EventValues = {
   customer?: Record<string, unknown>;
   shipping?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
+  shippingAmount?: number | string | null;
 };
 
 type OrderEvent = {
@@ -821,7 +822,7 @@ function eventTone(eventType: string): StatusTone {
   return 'neutral';
 }
 
-const EVENT_DIFF_FIELDS: Array<{ path: [keyof EventValues, string]; label: string; format?: (value: string) => string }> = [
+const EVENT_DIFF_FIELDS: Array<{ path: [keyof EventValues, string?]; label: string; format?: (value: string) => string }> = [
   { path: ['customer', 'name'], label: 'Nombre' },
   { path: ['customer', 'phone'], label: 'Teléfono' },
   { path: ['customer', 'documentType'], label: 'Documento', format: (value) => MANUAL_EDIT_DOCUMENT_TYPES.find((option) => option.value === value)?.label || value },
@@ -829,6 +830,7 @@ const EVENT_DIFF_FIELDS: Array<{ path: [keyof EventValues, string]; label: strin
   { path: ['customer', 'legalName'], label: 'Razón social' },
   { path: ['shipping', 'type'], label: 'Modalidad', format: (value) => DELIVERY_TYPE_OPTIONS.find((option) => option.value === value)?.label || value },
   { path: ['shipping', 'carrier'], label: 'Repartidor', format: (value) => SHIPPING_CARRIERS.find((option) => option.value === value)?.label || value },
+  { path: ['shippingAmount'], label: 'Costo de envío', format: (value) => formatMoney(Number(value), 'PEN') },
   { path: ['shipping', 'address'], label: 'Dirección' },
   { path: ['shipping', 'reference'], label: 'Referencia' },
   { path: ['metadata', 'deliveryDate'], label: 'Entrega', format: (value) => formatDeliveryDay(value) },
@@ -839,8 +841,9 @@ function eventChanges(event: OrderEvent) {
   const before = event.previousValues || {};
   const after = event.newValues || {};
   return EVENT_DIFF_FIELDS.flatMap(({ path: [group, key], label, format }) => {
-    const previous = (before[group] as Record<string, unknown> | undefined)?.[key];
-    const next = (after[group] as Record<string, unknown> | undefined)?.[key];
+    const read = (values: EventValues) => (key ? (values[group] as Record<string, unknown> | undefined)?.[key] : values[group]);
+    const previous = read(before);
+    const next = read(after);
     if (previous === undefined || String(previous ?? '') === String(next ?? '')) return [];
     const show = (value: unknown) => (String(value ?? '').trim() ? (format ? format(String(value)) : String(value)) : 'vacío');
     return [{ label, from: show(previous), to: show(next) }];
@@ -2199,6 +2202,21 @@ export default function PedidosMulticanal() {
                               onSave={(value) => void saveSaleField('carrier', { carrier: value })}
                             />
                             <InlineTextProperty
+                              icon={<Receipt />}
+                              label="Costo de envío"
+                              inputMode="decimal"
+                              value={Number(detail.shippingAmount) > 0 ? String(detail.shippingAmount) : ''}
+                              display={(
+                                <>
+                                  <span className="tabular-nums">{formatMoney(detail.shippingAmount, detail.currency)}</span>
+                                  <span className="text-muted-foreground"> · {shippingZoneLabel(detail.shipping)}</span>
+                                </>
+                              )}
+                              placeholder="Sin costo"
+                              saving={detailSaving.includes('shippingAmount')}
+                              onSave={(value) => void saveSaleField('shippingAmount', { shippingAmount: value })}
+                            />
+                            <InlineTextProperty
                               icon={<MapPin />}
                               label="Dirección"
                               value={draft.address}
@@ -2222,12 +2240,6 @@ export default function PedidosMulticanal() {
                               saving={detailSaving.includes('reference')}
                               onSave={(value) => void saveSaleField('reference', { reference: value })}
                             />
-                            {Number(detail.shippingAmount) > 0 && (
-                              <PropertyRow icon={<Receipt />} label="Costo de envío">
-                                <span className="tabular-nums">{formatMoney(detail.shippingAmount, detail.currency)}</span>
-                                <span className="text-muted-foreground"> · {shippingZoneLabel(detail.shipping)}</span>
-                              </PropertyRow>
-                            )}
                           </>
                         )}
                       </PropertySection>
@@ -2631,14 +2643,16 @@ function applyManualDraft(order: OrderDetail, draft: ManualOrderEditDraft): Orde
     return line ? { ...item, quantity: line.quantity, unitPrice: line.unitPrice, total: Math.round(line.quantity * line.unitPrice * 100) / 100 } : item;
   });
   const subtotal = items.reduce((sum, item) => sum + (Number(item.total) || 0), 0);
+  const shippingAmount = payload.shippingAmount ?? order.shippingAmount;
   return {
     ...order,
+    shippingAmount,
     customer: { ...order.customer, ...payload.customer },
     shipping: { ...order.shipping, ...payload.shipping },
     metadata: { ...order.metadata, deliveryDate: payload.deliveryDate, delivery: payload.shipping.type, shippingCarrier: payload.shipping.carrier },
     items,
     subtotal,
-    total: subtotal + (Number(order.shippingAmount) || 0),
+    total: subtotal + (Number(shippingAmount) || 0),
   };
 }
 
