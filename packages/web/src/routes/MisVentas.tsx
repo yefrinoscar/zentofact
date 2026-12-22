@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type ColumnDef, getCoreRowModel, type SortingState, useReactTable } from '@tanstack/react-table';
-import { ImagePlus, Plus, ShoppingBag } from 'lucide-react';
+import { ImagePlus, Loader2, MoreHorizontal, Plus, ShoppingBag, X } from 'lucide-react';
 import api from '../lib/api';
 import {
   DEFAULT_MIS_VENTAS_QUERY,
@@ -20,6 +20,7 @@ import {
   type SalespersonHome,
   type SalespersonSale,
 } from '../lib/mis-ventas-presentation';
+import { dinsidesPendingCancellation, isCancelledOrder } from '../lib/dinsides';
 import { ProductPhoto } from './registrar-venta/widgets';
 import {
   humanizeSaleError,
@@ -35,6 +36,8 @@ import { MisVentasCharts } from '../components/MisVentasCharts';
 import { cn } from '../lib/cn';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
 import { DataTable, DataTableColumnHeader, DataTablePagination } from '../components/ui/data-table';
 
 type SaleRow = ReturnType<typeof saleListRow> & { key: string };
@@ -158,6 +161,27 @@ function PaymentCell({
   );
 }
 
+function SaleActions({ row, onCancel }: { row: SaleRow; onCancel: (row: SaleRow) => void }) {
+  if (!row.id) return null;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button type="button" variant="ghost" size="icon" className="size-8 text-muted-foreground" aria-label={`Acciones de ${row.number}`}>
+          <MoreHorizontal />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-auto min-w-48 max-w-64">
+        <DropdownMenuItem variant="destructive" disabled={Boolean(row.cancelBlocker)} onClick={() => onCancel(row)}>
+          <X /> Cancelar venta
+        </DropdownMenuItem>
+        {row.cancelBlocker ? (
+          <p className="px-2 pb-1.5 text-xs text-muted-foreground">{row.cancelBlocker}. Pide a un operador que la cancele.</p>
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 function EmptySales({ monthLabel }: { monthLabel: string }) {
   return (
     <div className="flex flex-col items-center gap-2 py-14 text-center">
@@ -174,12 +198,14 @@ function MobileSalesList({
   monthLabel,
   highlightOrder,
   onOpenPayment,
+  onCancel,
 }: {
   rows: SaleRow[];
   loading: boolean;
   monthLabel: string;
   highlightOrder: string;
   onOpenPayment: (row: SaleRow) => void;
+  onCancel: (row: SaleRow) => void;
 }) {
   if (loading) {
     return (
@@ -229,6 +255,7 @@ function MobileSalesList({
             <div className="shrink-0 text-right">
               <p className="text-sm font-semibold tabular-nums">{formatSaleMoney(row.total)}</p>
               <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">{formatSaleMoney(row.commission)} comisión</p>
+              <SaleActions row={row} onCancel={onCancel} />
             </div>
           </li>
         );
@@ -248,6 +275,7 @@ export default function MisVentas() {
   const [sorting, setSorting] = useState<SortingState>([{ id: 'orderedAt', desc: true }]);
   const [paymentSale, setPaymentSale] = useState<SaleRow | null>(null);
   const [paymentError, setPaymentError] = useState('');
+  const [cancelSale, setCancelSale] = useState<SaleRow | null>(null);
 
   const monthRange = salesMonthRange(selectedMonth);
   const monthLabel = salesMonthLabel(monthRange.month);
@@ -301,6 +329,27 @@ export default function MisVentas() {
       setPaymentError(humanizeSaleError(error.message || 'No se pudo guardar el pago.'));
     },
   });
+
+  const cancelMutation = useMutation({
+    mutationFn: (sale: SaleRow) => api.cancelManagedOrder(sale.id),
+    onSuccess: async (order, sale) => {
+      setCancelSale(null);
+      // La venta sale de la lista: si el envío sigue abierto en Dinsides, se avisa aquí.
+      const pending = order && isCancelledOrder(order) ? dinsidesPendingCancellation(order) : null;
+      showSnackbar(pending
+        ? { message: `Venta ${sale.number} cancelada, pero su envío en Dinsides aún no se anula. Avisa a un operador.`, tone: 'error', duration: null }
+        : { message: `Venta ${sale.number} cancelada.`, tone: 'success' });
+      setPageIndex(0);
+      await queryClient.invalidateQueries({ queryKey: [MIS_VENTAS_QUERY_KEY] });
+    },
+    // Pudo cambiar mientras la pantalla estaba abierta (pago, courier): se actualiza la fila.
+    onError: () => { void queryClient.invalidateQueries({ queryKey: [MIS_VENTAS_QUERY_KEY] }); },
+  });
+  const resetCancel = cancelMutation.reset;
+  const openCancel = useCallback((row: SaleRow) => {
+    resetCancel();
+    setCancelSale(row);
+  }, [resetCancel]);
 
   const openPayment = useCallback(async (row: SaleRow) => {
     setPaymentError('');
@@ -376,7 +425,13 @@ export default function MisVentas() {
       header: ({ column }) => <DataTableColumnHeader column={column} title="Comisión" className="-mr-2 ml-0" />,
       cell: ({ row }) => <span className="tabular-nums text-primary">{formatSaleMoney(row.original.commission)}</span>,
     },
-  ], [highlightOrder, openPayment]);
+    {
+      id: 'actions',
+      header: () => <span className="sr-only">Acciones</span>,
+      enableSorting: false,
+      cell: ({ row }) => <SaleActions row={row.original} onCancel={openCancel} />,
+    },
+  ], [highlightOrder, openCancel, openPayment]);
 
   const table = useReactTable({
     data: rows,
@@ -488,17 +543,19 @@ export default function MisVentas() {
           skeleton="plain"
           header={<p className="text-sm text-muted-foreground">{firstLoad ? 'Cargando ventas…' : countLabel}</p>}
           columnClassNames={{
-            sale: 'w-[38%]',
+            sale: 'w-[34%]',
             orderedAt: 'w-[14%]',
             payment: 'w-[22%]',
             total: 'w-[13%] text-right',
-            commission: 'w-[13%] text-right',
+            commission: 'w-[12%] text-right',
+            actions: 'w-[5%] text-right',
           }}
           cellClassNames={{
             sale: 'whitespace-normal',
             payment: 'whitespace-normal',
             total: 'text-right',
             commission: 'text-right',
+            actions: 'text-right',
           }}
           empty={<EmptySales monthLabel={monthLabel} />}
           footer={pagination ?? undefined}
@@ -509,9 +566,29 @@ export default function MisVentas() {
         {!firstLoad && totalCount > 0 ? (
           <p className="border-b border-border pb-2 text-xs text-muted-foreground" aria-live="polite">{countLabel}</p>
         ) : null}
-        <MobileSalesList rows={rows} loading={firstLoad} monthLabel={monthLabel} highlightOrder={highlightOrder} onOpenPayment={openPayment} />
+        <MobileSalesList rows={rows} loading={firstLoad} monthLabel={monthLabel} highlightOrder={highlightOrder} onOpenPayment={openPayment} onCancel={openCancel} />
         {pagination}
       </section>
+
+      <Dialog open={Boolean(cancelSale)} onOpenChange={(open) => { if (!open && !cancelMutation.isPending) setCancelSale(null); }}>
+        <DialogContent className="sm:max-w-md" showCloseButton={!cancelMutation.isPending}>
+          <DialogHeader>
+            <DialogTitle>Cancelar venta {cancelSale?.number}</DialogTitle>
+            <DialogDescription>
+              La venta quedará cancelada, sus productos volverán al stock y dejará de contar para tu comisión. No se puede deshacer.
+            </DialogDescription>
+          </DialogHeader>
+          {cancelSale?.cancelNotice && <p className="text-sm">{cancelSale.cancelNotice}</p>}
+          {cancelMutation.error && <p role="alert" className="text-sm text-destructive">{cancelMutation.error.message}</p>}
+          <DialogFooter>
+            <Button variant="outline" disabled={cancelMutation.isPending} onClick={() => setCancelSale(null)}>Volver</Button>
+            <Button variant="destructive" disabled={cancelMutation.isPending} onClick={() => { if (cancelSale) cancelMutation.mutate(cancelSale); }}>
+              {cancelMutation.isPending && <Loader2 className="animate-spin motion-reduce:animate-none" />}
+              {cancelMutation.isPending ? 'Cancelando…' : 'Confirmar cancelación'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <SalePaymentDialog
         sale={paymentSale}

@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import {
   AUTO_ACTOR,
   DinsidesError,
-  autoCancelDinsidesShipments,
   autoCancelReason,
   autoCreateDinsidesShipments,
   setDinsidesOptions,
@@ -15,7 +14,7 @@ const PROD = { RAILWAY_ENVIRONMENT_NAME: 'production' };
 const LOCAL = {};
 const SINCE = '2026-12-07T14:30:00.000Z';
 
-function autoDb({ accounts = [{ company_id: 3, mode: 'live', auto_create_since: SINCE }], candidates = [], cancelled = [], autoById = {} } = {}) {
+function autoDb({ accounts = [{ company_id: 3, mode: 'live', auto_create_since: SINCE }], candidates = [], autoById = {} } = {}) {
   const queries = [];
   return {
     queries,
@@ -25,7 +24,6 @@ function autoDb({ accounts = [{ company_id: 3, mode: 'live', auto_create_since: 
       if (/from dinsides_accounts where active$/.test(sql.trim())) return { rows: accounts };
       if (/not \(o\.metadata \? 'dinsides'\)/.test(sql)) return { rows: candidates.map((id) => ({ id })) };
       if (/metadata->'dinsidesAuto' as auto/.test(sql)) return { rows: [{ auto: autoById[params[0]] || null }] };
-      if (/metadata->'dinsides'->>'estado' = 'registrado'/.test(sql)) return { rows: cancelled.map((id) => ({ id })) };
       return { rows: [], rowCount: 1 };
     },
   };
@@ -109,23 +107,8 @@ test('automático: con clave live fuera de producción no crea nada; con clave d
   assert.equal(calls, 1);
 });
 
-test('anulación automática: pedido cancelado con envío registrado se anula con el motivo «POR TIENDA»', async () => {
-  const cuenta = { motivos_anulacion: [{ codigo: 'A-PUCHUQ', nombre: 'NO ENVIADO' }, { codigo: 'A-W6EGBH', nombre: 'POR TIENDA' }] };
-  const db = autoDb({ accounts: [{ company_id: 3, mode: 'live', cuenta }], cancelled: [60, 61] });
-  const cancelled = [];
-  const summary = await autoCancelDinsidesShipments({
-    db,
-    env: PROD,
-    cancel: async (input) => {
-      if (input.orderId === 61) throw new DinsidesError('Dinsides ya no permite anular este envío (ya salió o ya estaba anulado).', 409);
-      cancelled.push(input);
-    },
-  });
-  assert.deepEqual(summary, { cancelled: 1, failed: 1 });
-  assert.deepEqual(cancelled, [{ orderId: 60, motivo: 'A-W6EGBH', detalle: 'Pedido cancelado', actor: AUTO_ACTOR }]);
-  assert.deepEqual(autoMarks(db).map(([id, mark]) => [id, mark.anulacionFallida]), [[61, true]], 'no reintenta para siempre');
-  const select = db.queries.find((entry) => /'registrado'/.test(entry.sql));
-  assert.match(select.sql, /order_status='cancelled' or fulfillment_status='cancelled'/);
+test('motivo de anulación automática: «POR TIENDA» si existe, si no el primero', () => {
+  assert.equal(autoCancelReason([{ codigo: 'A-1', nombre: 'OTRO' }, { codigo: 'A-2', nombre: 'POR TIENDA' }]), 'A-2');
   assert.equal(autoCancelReason([{ codigo: 'A-1', nombre: 'OTRO' }]), 'A-1');
   assert.equal(autoCancelReason([]), null);
 });

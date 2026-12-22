@@ -75,6 +75,14 @@ export function createDinsidesClient({
       headers['Content-Length'] = String(Buffer.byteLength(payload));
     }
     if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
+    // El timeout también corta la lectura del cuerpo, no solo la conexión.
+    const failed = (error) => {
+      const timeout = error?.name === 'TimeoutError' || error?.name === 'AbortError';
+      return new DinsidesApiError({
+        message: timeout ? 'Dinsides no respondió a tiempo.' : `No se pudo conectar con Dinsides: ${redactKey(error?.message)}`,
+        retryable: true,
+      });
+    };
     let response;
     try {
       response = await fetchImpl(url, {
@@ -85,17 +93,14 @@ export function createDinsidesClient({
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
-      const timeout = error?.name === 'TimeoutError' || error?.name === 'AbortError';
-      throw new DinsidesApiError({
-        message: timeout ? 'Dinsides no respondió a tiempo.' : `No se pudo conectar con Dinsides: ${redactKey(error?.message)}`,
-        retryable: true,
-      });
+      throw failed(error);
     }
     const requestId = response.headers.get('x-request-id');
     if (response.ok && accept === 'application/pdf') {
-      return { buffer: Buffer.from(await response.arrayBuffer()), requestId, replayed: false };
+      const bytes = await response.arrayBuffer().catch((error) => { throw failed(error); });
+      return { buffer: Buffer.from(bytes), requestId, replayed: false };
     }
-    const text = await response.text();
+    const text = await response.text().catch((error) => { throw failed(error); });
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch { data = null; }
     if (!response.ok) {
@@ -107,7 +112,7 @@ export function createDinsidesClient({
         detail: problem.detail ? redactKey(problem.detail) : null,
         errores: Array.isArray(problem.errores) ? problem.errores : [],
         requestId: problem.request_id || requestId,
-        retryable: problem.reintentable === true || response.status >= 500 || response.status === 429,
+        retryable: problem.reintentable === true || response.status >= 500 || [408, 429].includes(response.status),
         codigoExistente: problem.codigo_existente || null,
       });
     }

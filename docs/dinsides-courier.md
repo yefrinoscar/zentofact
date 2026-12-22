@@ -44,8 +44,24 @@ Con «Envío automático» activo (Empresas → Canales → Dinsides, activo por
 
 - Solo pedidos que llegaron a Zentofact desde `auto_create_since` (cuando se activó): los pendientes que ya había no se tocan. Nunca uno que ya tuvo envío (si el operador lo anuló, decide él) ni uno retenido por reembolso.
 - Si faltan datos de entrega, el pedido queda en la bandeja con el motivo en «Marcar listo». Si el reparto no corresponde a Dinsides, se omite sin guardar un error de envío. Ambos casos cierran el intento automático. Al volver a abrir el pedido se consultan los productos y la configuración actual. Si ya corresponde a Dinsides, «Marcar listo» permite crear el envío. Un error pasajero se reintenta hasta 3 veces. Una clave rechazada no gasta intentos.
-- Pedido cancelado con el envío todavía `registrado`: se anula en Dinsides con el motivo «POR TIENDA». Si Dinsides ya lo tiene (`en_preparacion` o después), queda para el operador.
 - Con clave `dk_live_` solo corre en producción, como cualquier alta real.
+
+## Pedido cancelado
+
+Si se cancela el pedido, se anula su envío en Dinsides con el motivo «POR TIENDA» (o el primero del catálogo). Cancelado antes de crear el envío, no se crea.
+
+- **Venta registrada**: `POST /order-management/orders/:id/cancel` confirma la cancelación y recién entonces anula el envío. Espera a Dinsides hasta 8 s. Si falla o tarda, el pedido queda cancelado igual y lo termina el worker.
+- **Tienda web (API y Medusa)**: lo anula el worker `dinsides-automatico`, en la siguiente vuelta (60 s).
+- **Estados**: se intenta con el envío `registrado`, `en_preparacion` o `en_ruta`. Dinsides decide si todavía se puede.
+- **Fallo pasajero** (red, 429, 5xx, clave rechazada, cuenta pausada o sin motivos): `pendiente`. Se reintenta a los 1, 2, 4, 8, 16 y luego cada 30 minutos, sin límite de intentos.
+- **`ESTADO_NO_PERMITE_ANULAR`**: se relee el envío. Si ya estaba anulado, se registra así. Si sigue abierto queda en `revision` para el operador y no se insiste hasta que cambie el estado del envío. Si no se pudo releer, sigue `pendiente`. Otro 4xx definitivo (404, 422) también queda en `revision`.
+- **Alta sin respuesta**: antes de cada `POST /envios` se guarda `metadata.dinsidesAuto.altaSinConfirmar` (`en`, `referencia`, `empresaId`, `fechaEnvio`) y se borra al conocer el resultado. Si el pedido se cancela con esa marca, el worker busca el envío por `referencia_externa` exacta en `GET /envios` (y en el detalle si el listado no la trae), lo adopta y lo anula; nunca repite el alta. Si una hora después del alta no aparece, queda en `revision` con `codigo: null`. Con clave de prueba va directo a `revision`, porque Dinsides no lista esos envíos.
+- La marca vive en `metadata.dinsidesAuto.anulacion` (`estado`, `codigo`, `intentos`, `error`, `proximoIntento`) y se borra al cerrarse el envío.
+- Anular solo el envío no cambia el despacho del pedido.
+
+**Vendedor**: en Mis ventas (⋯ → «Cancelar venta») cancela solo sus propias ventas, y solo mientras el pago siga pendiente, no haya comprobante y el envío esté `registrado` o no exista. Lo demás lo cancela un operador. El servidor aplica las mismas reglas.
+
+**Desde dónde se anuló**: `anuladoOrigen` es `zentofact` o `dinsides` (portal o personal de Dinsides). `anulacionAutomatica` indica que fue por cancelar el pedido; `anuladoPor` y `anuladoPorNombre` son quien lo canceló, o «Dinsides automático» si no fue un usuario. Antes de cada anulación se anota la hora en `anulacionSolicitada` (las últimas 10 sin respuesta): si el envío aparece anulado hasta 5 minutos después de una, se atribuye a Zentofact.
 
 ## Lo que ve el cliente
 
@@ -77,7 +93,7 @@ Las ventas que registra la vendedora (canal `manual`) también se envían por Di
 - **Flujo**: Productos (cada uno muestra su courier) → Entrega (courier sugerido; con Dinsides el destino se elige en el mapa de cobertura y la tarifa del distrito llena el precio) → Destinatario (con Dinsides son obligatorios nombre, celular que empiece con 9 y calle y número de al menos 10 letras o números) → Cobro → Resumen.
 - **Cobro**: con Dinsides, por defecto «Cobrar al entregar»: `metadata.collectOnDelivery = { carrier: 'dinsides', amount }` con el total (productos + envío), y el envío se crea con `cobro: { monto, metodo: 'efectivo' }`. La venta queda pendiente de pago y se muestra como «Contra entrega». «Ya pagó» manda `no_cobrar`. Si la cuenta no tiene el método `efectivo`, el alta se rechaza (`COBRO_NO_DISPONIBLE`).
 - **Alta**: «Registrar venta» guarda el pedido y programa la creación del envío para 10 minutos después. El worker revisa la cola cada minuto. En la Bandeja, la venta muestra la hora programada y luego el código, estado y etiqueta. Si falla, «Ver pedido» abre el detalle para corregir o reintentar. La venta se puede editar mientras espera. Con un envío vigente hay que anularlo para editarla.
-- **Sin empresa**: una venta sin empresa usa la única cuenta Dinsides activa y guarda `metadata.dinsides.empresaId`; la sincronización de estados, la etiqueta y la anulación automática buscan por esa empresa.
+- **Sin empresa**: una venta sin empresa usa la única cuenta Dinsides activa y guarda `metadata.dinsides.empresaId`. La sincronización de estados, la etiqueta y la anulación de cualquier envío usan primero esa empresa. Si su cuenta está pausada, no se anula con la de otra.
 - **Despacho y pago**: la venta nace lista para enviar. «En ruta» y «Entregado» actualizan su despacho sin avisar a Medusa. «Entregado» marca como pagada una venta pendiente con cobro Dinsides en efectivo y registra el evento de pago.
 - **Asociar**: «Asociar envío Dinsides» también aparece en ventas registradas a domicilio.
 
@@ -114,13 +130,13 @@ Las ventas que registra la vendedora (canal `manual`) también se envían por Di
 - La clave se guarda cifrada (AES-256-GCM, `integration/crypto.js`) en `dinsides_accounts.api_key_encrypted`. Nunca vuelve al navegador ni a los logs: solo `dk_test_…abcd`. Los mensajes de error se limpian con `redactKey`.
 - Las llamadas a Dinsides salen solo del servidor, sin seguir redirecciones, con timeout de 20 s.
 - Alta y anulación toman un lock consultivo por pedido (`pg_try_advisory_lock`) y no bloquean la fila de `orders` durante la llamada.
-- Idempotencia: `zf-dinsides-<pedido>-<intento>` al crear y `zf-dinsides-anular-<código>` al anular. Si Dinsides responde `REFERENCIA_DUPLICADA` con `codigo_existente`, Zentofact adopta ese envío en vez de crear otro.
-- Cada alta y anulación deja un `order_event` (`order.dinsides_created`, `order.dinsides_cancelled`) con el usuario.
+- Idempotencia: `zf-dinsides-<pedido>-<intento>` al crear y `zf-dinsides-anular-<código>` al anular (con `-<motivo>-<estado>` si es por un pedido cancelado). Si Dinsides responde `REFERENCIA_DUPLICADA` con `codigo_existente`, Zentofact adopta ese envío en vez de crear otro.
+- Cada alta y anulación deja un `order_event` (`order.dinsides_created`, `order.dinsides_cancelled`) con el usuario. `source` es `user`, `system` (worker) o `sync` (leído de Dinsides); la anulación lleva `origen`, `automatico` y `motivoNombre`.
 
 ## Modelo
 
 - `dinsides_accounts` (una fila por empresa): clave cifrada, pista, modo, marca, recojo, turno por defecto, `cuenta` (última lectura de `/cuenta` con los motivos de anulación), `districts`, `active`, última sincronización y último error.
-- `orders.metadata.dinsides`: `codigo`, `estado`, `modo`, `referenciaExterna`, `fechaEnvio`, `turno`, `precio`, `distrito`, `intento`, `trackingUrl`, `creadoEn/Por`, `asociado`, `asociadoEn/Por`, `anuladoEn`, `motivoAnulacion` e `historial` de envíos anulados. Índice `orders_dinsides_codigo_idx`.
+- `orders.metadata.dinsides`: `codigo`, `estado`, `modo`, `referenciaExterna`, `fechaEnvio`, `turno`, `precio`, `distrito`, `intento`, `trackingUrl`, `creadoEn/Por`, `asociado`, `asociadoEn/Por`, `anuladoEn`, `anuladoOrigen`, `anuladoPor`, `anuladoPorNombre`, `anulacionAutomatica`, `motivoAnulacion`, `motivoAnulacionNombre` e `historial` de envíos anulados. Índice `orders_dinsides_codigo_idx`.
 
 ## Rutas del API de Zentofact
 

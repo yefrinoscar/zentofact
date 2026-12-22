@@ -31,7 +31,7 @@ if (shouldSeedPreview() && bootstrapEmailEarly && bootstrapPasswordEarly) {
 const { auth, requireAuth, requireCsrf, requirePermission, requireAnyPermission, requireAdmin, requireSuperadmin, csrfTokenForSession } = await import('./auth.js');
 const { allowCorsOrigin, resolveWebOrigins } = await import('./web-origins.js');
 const users = await import('./users.js');
-const { PERMISSIONS, ROLE_PRESETS, isSalespersonOnly, isSalespersonUser, userHasPermission } = await import('./permissions.js');
+const { PERMISSIONS, ROLE_PRESETS, isSalespersonOnly, isSalespersonUser, userCanWritePermission, userHasPermission } = await import('./permissions.js');
 const insumos = await import('./insumos.js');
 const insumoLowStockAlert = await import('./insumo-low-stock-alert.js');
 const { sendEmail } = await import('./mailer.js');
@@ -603,7 +603,7 @@ app.post('/logistics-inbox/:orderId/dinsides', async (c) => {
 app.post('/logistics-inbox/:orderId/dinsides/cancel', async (c) => {
   try {
     const body = await c.req.json().catch(() => ({}));
-    return ok(c, await dinsides.cancelDinsidesShipment({ ...body, orderId: c.req.param('orderId'), actor: actorOf(c) }));
+    return ok(c, await dinsides.cancelDinsidesShipment({ ...body, orderId: c.req.param('orderId'), ...userActor(c) }));
   } catch (e) { return fail(c, e, dinsidesStatus(e), { operation: 'dinsides.cancel' }); }
 });
 // Asocia un envío creado fuera de Zentofact (portal de Dinsides): solo lee GET /envios/{codigo}.
@@ -969,11 +969,13 @@ app.patch('/order-management/orders/:id/billing', requireAnyPermission(['boletas
     return ok(c, await orderManagement.getOrder(Number(c.req.param('id'))));
   } catch (e) { return fail(c, e, 400); }
 });
-app.post('/order-management/orders/:id/cancel', requirePermission('order_management'), async (c) => {
+// El vendedor cancela solo sus ventas y con más límites (assertSalespersonCanCancel).
+app.post('/order-management/orders/:id/cancel', requireAnyPermission(['order_management', 'salesperson']), async (c) => {
   try {
-    const order = await orderManagement.cancelManualOrder(Number(c.req.param('id')), {
-      actorUserId: c.get('user')?.id,
-    });
+    const user = c.get('user');
+    // Por permiso de escritura: un perfil de consulta con pedidos no abre las ventas ajenas.
+    const ownerUserId = userCanWritePermission(user, 'order_management') ? undefined : String(user.id);
+    const order = await dinsides.cancelManualOrderWithShipment(c.req.param('id'), { ...userActor(c), ownerUserId });
     return order ? ok(c, order) : c.json({ error: 'Pedido no encontrado.' }, 404);
   } catch (e) { return fail(c, e, 400); }
 });
@@ -1636,6 +1638,7 @@ app.post('/companies/:id/medusa-stores/:accountId/disconnect', requirePermission
 // ── Courier Dinsides por empresa: clave cifrada, recojo y turno (docs/dinsides-courier.md) ──
 const dinsidesStatus = (e) => Number(e?.status) || (['DinsidesError', 'DinsidesApiError'].includes(e?.name) ? 400 : 500);
 const actorOf = (c) => { const user = c.get('user'); return user?.email || user?.name || null; };
+const userActor = (c) => ({ actor: actorOf(c), actorName: c.get('user')?.name || null, actorUserId: c.get('user')?.id || null });
 app.get('/companies/:id/dinsides', requirePermission('companies'), async (c) => {
   try { return ok(c, { account: await dinsides.getDinsidesAccount(core.pool, c.req.param('id')) }); }
   catch (e) { return fail(c, e, dinsidesStatus(e), { operation: 'dinsides.account' }); }
