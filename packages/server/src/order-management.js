@@ -2239,6 +2239,20 @@ async function updateManualOrderWithDb(orderId, input, db) {
 
   let subtotal = existing.subtotal == null ? null : Number(existing.subtotal);
   let total = existing.total == null ? null : Number(existing.total);
+  const previousShippingAmount = existing.shipping_amount == null ? 0 : Number(existing.shipping_amount);
+  const editedShippingAmount = nullableNumber(input.shippingAmount, 'shippingAmount');
+  if (editedShippingAmount != null) {
+    if (editedShippingAmount < 0) throw new Error('El costo de envío no puede ser negativo.');
+    if (nextShipping.type !== 'envio') throw new Error('Solo un envío puede tener costo de envío.');
+  }
+  const shippingAmount = editedShippingAmount == null ? previousShippingAmount : roundMoney(editedShippingAmount);
+  if (shippingAmount !== previousShippingAmount) {
+    if (total != null) total = roundMoney(total - previousShippingAmount + shippingAmount);
+    // El precio ya no sale de la zona: su desglose dejaría de cuadrar con lo cobrado.
+    delete nextShipping.districtAmount;
+    delete nextShipping.distanceAmount;
+    delete nextShipping.priceZone;
+  }
   const items = Array.isArray(input.items) ? input.items : null;
   if (items) {
     if (!items.length) throw new Error('La venta necesita al menos un producto.');
@@ -2270,7 +2284,7 @@ async function updateManualOrderWithDb(orderId, input, db) {
       [id],
     )).rows[0];
     subtotal = roundMoney(sum?.subtotal);
-    total = roundMoney(subtotal + (existing.shipping_amount == null ? 0 : Number(existing.shipping_amount)));
+    total = roundMoney(subtotal + shippingAmount);
   }
 
   if (!nextMetadata.dinsides || existing.shipping?.carrier !== nextShipping.carrier || existing.shipping?.type !== nextShipping.type) {
@@ -2293,6 +2307,7 @@ async function updateManualOrderWithDb(orderId, input, db) {
        subtotal=coalesce($5, subtotal),
        total=coalesce($6, total),
        promised_shipping_at=coalesce($7::timestamptz, promised_shipping_at),
+       shipping_amount=coalesce($8, shipping_amount),
        updated_at=now()
      where id=$1
      returning *`,
@@ -2304,6 +2319,7 @@ async function updateManualOrderWithDb(orderId, input, db) {
       subtotal,
       total,
       promisedShippingAt,
+      editedShippingAmount == null ? null : shippingAmount,
     ],
   );
   const persisted = updated.rows[0];
