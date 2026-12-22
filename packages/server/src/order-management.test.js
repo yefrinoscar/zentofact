@@ -1542,6 +1542,14 @@ test('corrige cliente, entrega y fecha de una venta manual', async () => {
   assert.equal(db.events[0].source, 'manual');
 });
 
+test('editar el reparto conserva la marca de un alta Dinsides sin respuesta', async () => {
+  const db = new ManualEditDb();
+  const altaSinConfirmar = { en: '2026-10-01T15:00:00.000Z', referencia: 'V-91' };
+  db.order.metadata = { ...db.order.metadata, dinsidesAuto: { programadoPara: '2026-10-01T15:00:00.000Z', altaSinConfirmar } };
+  const result = await updateManualOrder(91, { shipping: { type: 'envio', carrier: 'shaloom', address: 'Av. Perú 100' } }, db);
+  assert.deepEqual(result.metadata.dinsidesAuto, { altaSinConfirmar });
+});
+
 test('no edita pedidos que no son venta manual', async () => {
   await assert.rejects(
     updateManualOrder(91, {}, new ManualEditDb({ channelCode: 'falabella' })),

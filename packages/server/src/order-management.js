@@ -2274,8 +2274,10 @@ async function updateManualOrderWithDb(orderId, input, db) {
   }
 
   if (!nextMetadata.dinsides || existing.shipping?.carrier !== nextShipping.carrier || existing.shipping?.type !== nextShipping.type) {
+    // Un alta sin respuesta pudo crear el envío: su marca sobrevive aunque cambie el reparto.
+    const altaSinConfirmar = nextMetadata.dinsidesAuto?.altaSinConfirmar;
     const schedule = manualDinsidesSchedule(nextShipping, nextMetadata.dinsidesAuto?.programadoPara && nextMetadata.dinsidesAuto);
-    if (schedule) nextMetadata.dinsidesAuto = schedule;
+    if (schedule || altaSinConfirmar) nextMetadata.dinsidesAuto = { ...schedule, ...(altaSinConfirmar ? { altaSinConfirmar } : {}) };
     else delete nextMetadata.dinsidesAuto;
   }
   if (nextMetadata.collectOnDelivery?.carrier === 'dinsides') {
@@ -2383,7 +2385,32 @@ export async function cancelManualOrder(orderId, input = {}, db) {
     source: 'manual',
     idempotencyKey: `order.manual_cancel:${positiveInt(orderId, 'orderId')}`,
     payload: { reason: 'manual_cancel' },
+    ownerUserId: input.ownerUserId,
   }));
+}
+
+/**
+ * Lo que un vendedor no cancela por su cuenta, aunque la venta sea suya: el
+ * paquete ya salió, hay dinero cobrado o un comprobante. Lo resuelve un operador.
+ */
+async function assertSalespersonCanCancel(order, db) {
+  const shipment = order.metadata?.dinsides;
+  if (['shipped', 'delivered'].includes(order.fulfillment_status)
+    || (shipment?.codigo && !['registrado', 'anulado'].includes(shipment.estado))) {
+    throw new Error('El paquete ya está con el courier. Pide a un operador que cancele la venta.');
+  }
+  if (order.payment_status !== 'pending') {
+    throw new Error('La venta ya tiene un pago registrado. Pide a un operador que la cancele.');
+  }
+  const documents = await listOrderDocuments({
+    id: Number(order.id),
+    companyId: order.company_id,
+    externalOrderNumber: order.external_order_number,
+  }, db);
+  if (['issued', 'accepted', 'rejected'].includes(order.document_status)
+    || documents.some((doc) => doc.kind !== 'credit_note' && !['REEMPLAZADO', 'ANULADO'].includes(doc.status))) {
+    throw new Error('La venta ya tiene un comprobante. Pide a un operador que la cancele.');
+  }
 }
 
 /**
@@ -2420,6 +2447,8 @@ async function cancelOwnStoreOrderWithDb(orderId, input, db, options) {
     [id],
   )).rows[0];
   if (!existing) return null;
+  // Una venta ajena no existe para el vendedor.
+  if (options.ownerUserId && existing.created_by !== options.ownerUserId) return null;
   if (!options.channels.includes(existing.channel_code)) {
     // Tienda Medusa: la cancelación y el reembolso son de la tienda; llegan con la lectura de pedidos.
     if (existing.channel_account_source === 'medusa') throw new Error('Cancela y reembolsa en la tienda.');
@@ -2434,6 +2463,7 @@ async function cancelOwnStoreOrderWithDb(orderId, input, db, options) {
   if (existing.order_status === 'failed' || ['returned', 'failed'].includes(existing.fulfillment_status)) {
     throw new Error('No se puede cancelar un pedido devuelto o fallido.');
   }
+  if (options.ownerUserId) await assertSalespersonCanCancel(existing, db);
   const persisted = (await db.query(
     `update orders set order_status='cancelled', fulfillment_status='cancelled',
        cancelled_at=coalesce(cancelled_at, now()), updated_at=now()

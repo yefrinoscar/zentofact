@@ -67,7 +67,7 @@ import {
 } from '../components/order-detail/OrderDetailParts';
 import { DinsidesShipmentControl, useDinsidesInboxAccounts } from '../components/DinsidesShipmentControl';
 import { courierSuggestionHint, type CourierSuggestion } from '../lib/product-shipping';
-import { canCreateDinsidesShipment, isDinsidesCourierOrder, dinsidesScheduledAt, hasActiveDinsidesShipment } from '../lib/dinsides';
+import { canCreateDinsidesShipment, isDinsidesCourierOrder, dinsidesCancelOrderNotice, dinsidesEventView, dinsidesPendingCancellation, dinsidesUnconfirmedCreation, hasActiveDinsidesShipment, isCancelledOrder, shouldRefreshDinsides } from '../lib/dinsides';
 import { DinsidesLinkSection, DinsidesTrackingSection } from '../components/order-detail/DinsidesTrackingSection';
 import { dinsidesShipmentOf, type DinsidesLinkResult } from '../lib/dinsides';
 import { BuyerConversation } from '../components/buyer-messages/BuyerConversation';
@@ -217,7 +217,7 @@ type OrderEvent = {
   source: string;
   actorName?: string | null;
   actorUserId?: string | null;
-  payload?: { orderDate?: string; reason?: string };
+  payload?: { orderDate?: string; reason?: string; [key: string]: unknown };
   previousValues?: EventValues;
   newValues?: EventValues;
   providerOccurredAt?: string | null;
@@ -862,13 +862,14 @@ function activityGroups(events: OrderEvent[], today = todayInLima()): TimelineGr
       group = { label, entries: [] };
       groups.push(group);
     }
+    const dinsides = dinsidesEventView(event);
     group.entries.push({
       id: event.id,
-      title: event.payload?.reason === 'manual_edit' ? 'Venta editada' : EVENT_LABELS[event.eventType] || event.eventType,
+      title: dinsides ? dinsides.title : event.payload?.reason === 'manual_edit' ? 'Venta editada' : EVENT_LABELS[event.eventType] || event.eventType,
       tone: eventTone(event.eventType),
       time: formatTime(at),
-      meta: event.actorName || event.actorUserId || SOURCE_LABELS[event.source] || event.source,
-      detail: event.eventType === 'order.date_changed'
+      meta: dinsides?.actor || event.actorName || event.actorUserId || SOURCE_LABELS[event.source] || event.source,
+      detail: dinsides ? dinsides.detail : event.eventType === 'order.date_changed'
         ? <span className="tabular-nums">{formatRegistrationDate(event.previousValues?.orderedAt)} <span className="text-muted-foreground">→</span> {formatRegistrationDate(event.newValues?.orderedAt)}</span>
         : event.eventType === 'order.created' && event.payload?.orderDate
           ? <span>Fecha de registro elegida: <span className="tabular-nums">{event.payload.orderDate}</span></span>
@@ -1335,7 +1336,7 @@ export default function PedidosMulticanal() {
     setDetailNow(fresh);
   }, []);
 
-  const trackedDinsidesId = detailOpen && detail && (dinsidesScheduledAt(detail) || hasActiveDinsidesShipment(detail))
+  const trackedDinsidesId = detailOpen && detail && shouldRefreshDinsides(detail)
     ? detail.id : null;
   useEffect(() => {
     if (trackedDinsidesId == null) return;
@@ -2274,6 +2275,9 @@ export default function PedidosMulticanal() {
                         <DinsidesTrackingSection
                           orderId={detail.id}
                           shipment={dinsides}
+                          pendingCancellation={dinsidesPendingCancellation(detail)}
+                          unconfirmedCreation={dinsidesUnconfirmedCreation(detail)}
+                          orderCancelled={isCancelledOrder(detail)}
                           renderCode={(code) => <CopyableValue value={code} />}
                           onError={setDetailError}
                         />
@@ -2529,6 +2533,7 @@ export default function PedidosMulticanal() {
               Esta acción no anula comprobantes ni devuelve pagos.
             </DialogDescription>
           </DialogHeader>
+          {cancelOrder && dinsidesCancelOrderNotice(cancelOrder) && <p className="text-sm">{dinsidesCancelOrderNotice(cancelOrder)}</p>}
           {cancelMutation.error && <p role="alert" className="text-sm text-destructive">{cancelMutation.error.message}</p>}
           <DialogFooter>
             <Button variant="outline" disabled={cancelMutation.isPending} onClick={() => setCancelOrder(null)}>Volver</Button>

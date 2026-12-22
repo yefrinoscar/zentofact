@@ -11,8 +11,9 @@
 
 import { decryptSecret, encryptSecret, serverKeyEnv } from '../integration/crypto.js';
 import { markStoreOrderStep } from '../integration/store-fulfillment.js';
+import { cancelManualOrder, getOrder } from '../order-management.js';
 import { ITEM_SHIPPING_TYPE_SQL, SHIPPING_ALIAS_JOIN, suggestStoreCourier } from '../shipping-courier.js';
-import { createDinsidesClient, DinsidesApiError, keyHint, keyMode } from './client.js';
+import { createDinsidesClient, DinsidesApiError, keyHint, keyMode, redactKey } from './client.js';
 import {
   buildShipmentBody,
   courierBlocker,
@@ -56,6 +57,18 @@ function parseId(value, label) {
   return id;
 }
 
+/** Dinsides rechazó la solicitud y repetirla no cambia nada (4xx que no es de clave, permisos ni límite). */
+function isDefinitive(error) {
+  return error instanceof DinsidesApiError && !error.retryable
+    && error.status >= 400 && error.status < 500 && ![401, 403, 408, 429].includes(error.status);
+}
+
+/** Dinsides pudo haberlo hecho aunque la respuesta no llegó: corte, timeout o 5xx. */
+function isAmbiguous(error) {
+  return error instanceof DinsidesApiError
+    && ((error.status == null && error.retryable) || error.status === 408 || error.status >= 500);
+}
+
 /** Un error de Dinsides como DinsidesError con su request_id, listo para la UI. */
 function friendly(error) {
   if (error instanceof DinsidesError) return error;
@@ -75,6 +88,7 @@ function friendly(error) {
       code: error.code,
       errores: error.errores,
       retryable: error.retryable,
+      definitive: isDefinitive(error),
     });
   }
   return error;
@@ -445,15 +459,54 @@ function historyEntry(previous) {
     const step = [...timelineOf(previous)].reverse().find((item) => item?.estado === 'anulado' && item.en);
     anuladoEn = step?.en || previous.estadoEn || null;
   }
-  return { codigo: previous.codigo, estado: previous.estado, anuladoEn };
+  const entry = { codigo: previous.codigo, estado: previous.estado, anuladoEn };
+  for (const key of ANNULMENT_FIELDS) if (previous[key] != null) entry[key] = previous[key];
+  return entry;
 }
 
-async function recordEvent(db, orderId, eventType, idempotencyKey, actor, payload) {
+/** Quién, desde dónde y por qué se anuló un envío. */
+const ANNULMENT_FIELDS = ['anuladoOrigen', 'anuladoPor', 'anuladoPorNombre', 'anulacionAutomatica', 'motivoAnulacion', 'motivoAnulacionNombre'];
+
+function zentofactAnnulment({ motivo, motivoNombre, actor, actorName, automatic }) {
+  return {
+    anuladoOrigen: 'zentofact',
+    anuladoPor: actor || null,
+    ...(actorName ? { anuladoPorNombre: actorName } : {}),
+    ...(automatic ? { anulacionAutomatica: true } : {}),
+    motivoAnulacion: motivo,
+    ...(motivoNombre ? { motivoAnulacionNombre: motivoNombre } : {}),
+  };
+}
+
+const LOST_REQUEST_BEFORE_MS = 60_000;
+const LOST_REQUEST_AFTER_MS = 5 * 60_000;
+const LOST_REQUESTS_KEPT = 10;
+
+function lostRequests(shipment) {
+  return Array.isArray(shipment?.anulacionSolicitada) ? shipment.anulacionSolicitada : [];
+}
+
+/**
+ * Origen de un envío que Dinsides ya muestra anulado: Zentofact si se anuló a
+ * los pocos minutos de una solicitud nuestra sin respuesta
+ * (`anulacionSolicitada`); si no, Dinsides.
+ */
+function remoteAnnulment(shipment, anuladoEn) {
+  const time = Date.parse(anuladoEn);
+  const request = lostRequests(shipment).findLast(({ en }) => (
+    time >= Date.parse(en) - LOST_REQUEST_BEFORE_MS && time <= Date.parse(en) + LOST_REQUEST_AFTER_MS
+  ));
+  if (request) return { fields: request.datos, actorUserId: request.actorUserId || null };
+  return { fields: { anuladoOrigen: 'dinsides', ...(shipment.anuladoPor ? {} : { anuladoPor: 'Dinsides' }) }, actorUserId: null };
+}
+
+/** `source` según quién lo hizo: 'user', 'system' (worker) o 'sync' (leído de Dinsides). */
+async function recordEvent(db, orderId, eventType, idempotencyKey, actor, payload, source = actor === AUTO_ACTOR ? 'system' : 'user') {
   await db.query(
     `insert into order_events (order_id, event_type, source, actor_user_id, idempotency_key, previous_values, new_values, payload)
-     values ($1, $2, 'user', $3, $4, '{}'::jsonb, '{}'::jsonb, $5)
+     values ($1, $2, $6, $3, $4, '{}'::jsonb, '{}'::jsonb, $5)
      on conflict (order_id, idempotency_key) do nothing`,
-    [orderId, eventType, actor || null, idempotencyKey, JSON.stringify(payload)],
+    [orderId, eventType, actor || null, idempotencyKey, JSON.stringify(payload), source],
   );
 }
 
@@ -480,16 +533,29 @@ async function createShipmentWithLock(db, orderId, input, deps) {
   const { account, draft } = draftFor(order, items, row, { ...input, now: deps.now?.() });
   const attempt = nextAttempt(order);
   const idempotencyKey = creationKey(orderId, attempt);
+  const client = clientFor(row, deps);
+  const previousAlta = unconfirmedCreation(order);
+  // Si la respuesta se pierde, el envío puede existir sin que tengamos su código.
+  await saveUnconfirmedCreation(db, orderId, {
+    en: (deps.now?.() || new Date()).toISOString(),
+    referencia: draft.body.referencia_externa,
+    empresaId: Number(row.company_id),
+    fechaEnvio: draft.body.fecha_envio,
+  });
   let created;
   let adopted = false;
   try {
-    const response = await clientFor(row, deps).crearEnvio(draft.body, idempotencyKey);
+    const response = await client.crearEnvio(draft.body, idempotencyKey);
     created = response.data;
+    if (!created?.codigo) throw new DinsidesApiError({ message: 'Dinsides no devolvió el código del envío.', retryable: true });
   } catch (error) {
     if (error instanceof DinsidesApiError && error.code === 'REFERENCIA_DUPLICADA' && error.codigoExistente) {
       created = { codigo: error.codigoExistente, estado: 'registrado', referencia_externa: draft.body.referencia_externa };
       adopted = true;
     } else {
+      // Rechazada con certeza: solo queda la marca de un intento anterior sin respuesta.
+      // Una referencia duplicada sin código dice que el envío sí existe: la marca sigue.
+      if (error instanceof DinsidesApiError && !isAmbiguous(error) && error.code !== 'REFERENCIA_DUPLICADA') await saveUnconfirmedCreation(db, orderId, previousAlta);
       throw friendly(error);
     }
   }
@@ -521,7 +587,7 @@ async function createShipmentWithLock(db, orderId, input, deps) {
   shipment.estados = [timelineEntry(shipment.estado, now, 'zentofact')];
   await db.query(
     `update orders set
-       metadata = metadata || jsonb_build_object('dinsides', $2::jsonb),
+       metadata = metadata || jsonb_build_object('dinsides', $2::jsonb) #- '{dinsidesAuto,altaSinConfirmar}',
        shipping = shipping || jsonb_build_object('carrier', $3::text),
        updated_at = now()
      where id=$1`,
@@ -555,6 +621,134 @@ async function createShipmentWithLock(db, orderId, input, deps) {
   return { ok: true, orderId, shipment, fulfillmentStatus, readyError };
 }
 
+// ── Alta sin respuesta ──
+
+const UNCONFIRMED_SEARCH_MS = 60 * 60_000;
+const UNCONFIRMED_DETAILS_MAX = 50;
+
+/** `metadata.dinsidesAuto.altaSinConfirmar`: se pidió crear un envío y no se sabe si Dinsides lo creó. */
+function unconfirmedCreation(order) {
+  const alta = order?.metadata?.dinsidesAuto?.altaSinConfirmar;
+  return alta?.en && alta.referencia ? alta : null;
+}
+
+async function saveUnconfirmedCreation(db, orderId, alta) {
+  await db.query(
+    `update orders set metadata = case when $2::jsonb is null then metadata #- '{dinsidesAuto,altaSinConfirmar}'
+         else metadata || jsonb_build_object('dinsidesAuto', coalesce(metadata->'dinsidesAuto', '{}'::jsonb)
+           || jsonb_build_object('altaSinConfirmar', $2::jsonb)) end
+     where id=$1`,
+    [orderId, alta ? JSON.stringify(alta) : null],
+  );
+}
+
+/**
+ * Busca en los listados de Dinsides el envío con la referencia exacta del alta.
+ * Si el listado no trae la referencia, la lee del detalle. No repite el alta.
+ */
+async function findCreatedShipment(db, order, alta, client, today) {
+  const seen = new Set();
+  const matches = [];
+  let details = 0;
+  const search = async (hasta) => {
+    let cursor;
+    for (let page = 0; page < STATUS_SYNC_MAX_PAGES; page += 1) {
+      const data = await client.listarEnvios({ desde: daysBefore(limaDateKey(alta.en), STATUS_SYNC_DAYS), hasta, limite: 100, cursor });
+      const entries = (data?.datos || []).filter((entry) => entry?.codigo && !seen.has(entry.codigo));
+      entries.forEach((entry) => seen.add(entry.codigo));
+      // Los códigos ya guardados son de otros pedidos o de envíos anteriores de este.
+      const known = entries.length ? new Set((await db.query(
+        `select code from unnest($1::text[]) as code
+         where exists (select 1 from orders where metadata ? 'dinsides' and metadata->'dinsides'->>'codigo'=code)`,
+        [entries.map((entry) => entry.codigo)],
+      )).rows.map((row) => row.code)) : new Set();
+      for (const item of shipmentState(order)?.historial || []) known.add(item.codigo);
+      for (const entry of entries) {
+        if (known.has(entry.codigo)) continue;
+        let reference = entry.referencia_externa;
+        if (reference === undefined && details < UNCONFIRMED_DETAILS_MAX) {
+          details += 1;
+          reference = (await client.consultarEnvio(entry.codigo))?.referencia_externa;
+        }
+        if (reference === alta.referencia) matches.push(entry);
+      }
+      cursor = data?.siguiente_cursor;
+      if (!cursor) break;
+    }
+  };
+  await search(today);
+  if (!matches.length) {
+    // Por si el listado filtra por fecha de envío y no de alta. Si no acepta fechas futuras, vale la primera búsqueda.
+    const last = alta.fechaEnvio > today ? alta.fechaEnvio : today;
+    await search(daysBefore(last, -7)).catch((error) => { if (!isDefinitive(error)) throw error; });
+  }
+  return matches.find((entry) => OPEN_STATES.includes(entry.estado)) || matches[0] || null;
+}
+
+/** Guarda en el pedido cancelado el envío que creó un alta sin respuesta, para poder anularlo. */
+async function adoptUnconfirmedCreation(db, order, alta, row, deps) {
+  const now = deps.now?.() || new Date();
+  const client = clientFor(row, deps);
+  let entry = null;
+  let conclusive = row.mode === 'test'; // en modo prueba Dinsides no lista envíos
+  if (!conclusive) {
+    try {
+      entry = await findCreatedShipment(db, order, alta, client, limaDateKey(now));
+      conclusive = now.getTime() - Date.parse(alta.en) >= UNCONFIRMED_SEARCH_MS;
+    } catch (error) {
+      if (!isDefinitive(error)) throw friendly(error);
+      conclusive = true;
+    }
+  }
+  if (!entry) {
+    throw new DinsidesError(
+      conclusive
+        ? 'No se pudo confirmar si el envío se creó. Revísalo en Dinsides.'
+        : 'Aún no se sabe si el envío se creó. Zentofact lo sigue buscando en Dinsides.',
+      409,
+      { code: 'ALTA_SIN_CONFIRMAR', definitive: conclusive },
+    );
+  }
+  const previous = shipmentState(order);
+  const history = Array.isArray(previous?.historial) ? previous.historial : [];
+  const shipment = {
+    codigo: entry.codigo,
+    estado: 'registrado',
+    estadoEn: alta.en,
+    modo: row.mode,
+    referenciaExterna: alta.referencia,
+    fechaEnvio: entry.fecha_envio || alta.fechaEnvio || null,
+    intento: nextAttempt(order),
+    trackingUrl: dinsidesTrackingUrl(entry.codigo),
+    empresaId: Number(row.company_id),
+    adoptado: true,
+    creadoEn: alta.en,
+    creadoPor: null,
+    historial: previous ? [...history, historyEntry(previous)] : history,
+    estados: [timelineEntry('registrado', alta.en, 'zentofact')],
+  };
+  await db.query(
+    `update orders set
+       metadata = metadata || jsonb_build_object('dinsides', $2::jsonb) #- '{dinsidesAuto,altaSinConfirmar}',
+       updated_at = now()
+     where id=$1`,
+    [order.id, JSON.stringify(shipment)],
+  );
+  await recordEvent(db, order.id, 'order.dinsides_created', `dinsides.created:${shipment.codigo}`, AUTO_ACTOR, {
+    codigo: shipment.codigo,
+    modo: shipment.modo,
+    fechaEnvio: shipment.fechaEnvio,
+    adoptado: true,
+  });
+  const saved = (await loadOrder(db, order.id)).order;
+  if (entry.estado && entry.estado !== 'registrado') {
+    const remoteTimeline = await client.consultarEnvio(entry.codigo).then((remote) => remote?.linea_de_tiempo).catch(() => null);
+    await applyDinsidesState(db, saved, entry.estado, 'dinsides', deps, { remoteTimeline });
+    return (await loadOrder(db, order.id)).order;
+  }
+  return saved;
+}
+
 export async function cancelDinsidesShipment(input = {}, deps = {}) {
   const orderId = parseId(input.orderId, 'Pedido');
   const motivo = String(input.motivo || '').trim();
@@ -566,37 +760,113 @@ export async function cancelDinsidesShipment(input = {}, deps = {}) {
     const shipment = shipmentState(order);
     if (!shipment || shipment.estado === 'anulado') throw new DinsidesError('El pedido no tiene un envío vigente en Dinsides.', 409);
     if (!OPEN_STATES.includes(shipment.estado)) throw new DinsidesError(`El envío está ${shipment.estado}: ya no se puede anular.`, 409);
-    const row = await linkAccountFor(db, order);
-    assertLiveWritesAllowed(row, deps.env);
-    let result;
-    try {
-      result = (await clientFor(row, deps).anularEnvio(shipment.codigo, detalle ? { motivo, detalle } : { motivo }, `zf-dinsides-anular-${shipment.codigo}`)).data;
-    } catch (error) {
-      if (error instanceof DinsidesApiError && error.code === 'ESTADO_NO_PERMITE_ANULAR') {
-        throw new DinsidesError('Dinsides ya no permite anular este envío (ya salió o ya estaba anulado).', 409, { requestId: error.requestId });
-      }
-      throw friendly(error);
-    }
-    const now = (deps.now?.() || new Date()).toISOString();
-    const next = {
-      ...shipment,
-      estado: 'anulado',
-      estadoEn: now,
-      anuladoEn: result?.anulado_en || now,
-      motivoAnulacion: motivo,
-      anuladoPor: input.actor || null,
-      estados: [...timelineOf(shipment), timelineEntry('anulado', now, 'zentofact')],
-    };
-    await db.query(
-      `update orders set metadata = metadata || jsonb_build_object('dinsides', $2::jsonb), updated_at=now() where id=$1`,
-      [orderId, JSON.stringify(next)],
-    );
-    await recordEvent(db, orderId, 'order.dinsides_cancelled', `dinsides.cancelled:${shipment.codigo}`, input.actor, {
-      codigo: shipment.codigo,
+    const row = await accountForShipment(db, order, shipment);
+    const next = await annulWithLock(db, order, row, {
       motivo,
-    });
+      detalle,
+      actor: input.actor || null,
+      actorName: input.actorName || null,
+      actorUserId: input.actorUserId || input.actor || null,
+      source: 'user',
+      idempotencyKey: `zf-dinsides-anular-${shipment.codigo}`,
+    }, deps);
     return { ok: true, orderId, shipment: next };
   });
+}
+
+/**
+ * Anula en Dinsides y guarda quién y desde dónde. Si Dinsides se niega por el
+ * estado, relee el envío: si ya estaba anulado lo registra así; si no, lanza
+ * ESTADO_NO_PERMITE_ANULAR con el estado guardado al día.
+ */
+async function annulWithLock(db, order, row, request, deps) {
+  const shipment = shipmentState(order);
+  assertLiveWritesAllowed(row, deps.env);
+  const reasons = Array.isArray(row.cuenta?.motivos_anulacion) ? row.cuenta.motivos_anulacion : [];
+  const motivoNombre = reasons.find((entry) => entry.codigo === request.motivo)?.nombre || null;
+  const fields = zentofactAnnulment({ ...request, motivoNombre });
+  const { motivo, detalle } = request;
+  const requestedAt = (deps.now?.() || new Date()).toISOString();
+  const client = clientFor(row, deps);
+  // Se guarda antes de llamar: si la respuesta se pierde o el proceso se reinicia,
+  // al ver el envío anulado se sabe que fue esta solicitud.
+  const lost = lostRequests(shipment);
+  await saveRequests(db, order.id, shipment.codigo, [...lost, { en: requestedAt, actorUserId: request.actorUserId || null, datos: fields }]);
+  let result;
+  try {
+    result = (await client.anularEnvio(shipment.codigo, detalle ? { motivo, detalle } : { motivo }, request.idempotencyKey)).data;
+  } catch (error) {
+    if (error instanceof DinsidesApiError && error.code === 'ESTADO_NO_PERMITE_ANULAR') {
+      return reconcileRefusal(db, order, client, error, deps);
+    }
+    // Rechazada con certeza: solo quedan las que ya estaban sin respuesta.
+    if (error instanceof DinsidesApiError && !isAmbiguous(error)) await saveRequests(db, order.id, shipment.codigo, lost);
+    throw friendly(error);
+  }
+  const now = (deps.now?.() || new Date()).toISOString();
+  const { anulacionSolicitada: _lost, ...current } = shipment;
+  const next = {
+    ...current,
+    estado: 'anulado',
+    estadoEn: now,
+    anuladoEn: result?.anulado_en || now,
+    ...fields,
+    estados: [...timelineOf(shipment), timelineEntry('anulado', now, 'zentofact')],
+  };
+  const { rowCount } = await db.query(
+    `update orders set
+       metadata = metadata || jsonb_build_object('dinsides', $2::jsonb)
+         || case when metadata ? 'dinsidesAuto'
+              then jsonb_build_object('dinsidesAuto', (metadata->'dinsidesAuto') - 'anulacion' - 'anulacionFallida' - 'anulacionError')
+              else '{}'::jsonb end,
+       updated_at=now()
+     where id=$1 and metadata->'dinsides'->>'codigo'=$3 and metadata->'dinsides'->>'estado' <> 'anulado'`,
+    [order.id, JSON.stringify(next), shipment.codigo],
+  );
+  // La sincronización lo vio anulado antes: ya guardó los datos y el evento.
+  if (rowCount === 0) return shipmentState((await loadOrder(db, order.id)).order) || next;
+  await recordEvent(db, order.id, 'order.dinsides_cancelled', `dinsides.cancelled:${shipment.codigo}`, request.actorUserId, {
+    codigo: shipment.codigo,
+    motivo,
+    motivoNombre,
+    origen: 'zentofact',
+    automatico: request.automatic === true,
+  }, request.source);
+  return next;
+}
+
+async function reconcileRefusal(db, order, client, refusal, deps) {
+  let shipment = shipmentState(order);
+  const lost = lostRequests(shipment);
+  let remote = null;
+  try {
+    remote = await client.consultarEnvio(shipment.codigo);
+  } catch (error) {
+    await saveRequests(db, order.id, shipment.codigo, lost);
+    // Sin poder leerlo no se sabe si ya estaba anulado: solo un rechazo definitivo pasa a revisión.
+    if (!isDefinitive(error)) throw friendly(error);
+  }
+  if (remote?.estado && remote.estado !== shipment.estado) {
+    ({ shipment } = await applyDinsidesState(db, order, String(remote.estado), 'dinsides', deps, { remoteTimeline: remote.linea_de_tiempo }));
+    if (shipment.estado === 'anulado') return shipment;
+  }
+  // Leído y sigue abierto: ninguna solicitud nuestra llegó a anularlo.
+  if (remote?.estado) await saveRequests(db, order.id, shipment.codigo, []);
+  throw new DinsidesError('Dinsides ya no permite anular este envío.', 409, {
+    code: 'ESTADO_NO_PERMITE_ANULAR',
+    requestId: refusal.requestId,
+    definitive: true,
+  });
+}
+
+/** Guarda las solicitudes de anulación cuya respuesta no se conoce; vacío borra la lista. */
+async function saveRequests(db, orderId, codigo, requests) {
+  await db.query(
+    `update orders set metadata = case when $2::jsonb is null then metadata #- '{dinsides,anulacionSolicitada}'
+         else jsonb_set(metadata, '{dinsides,anulacionSolicitada}', $2::jsonb) end
+     where id=$1 and metadata->'dinsides'->>'codigo'=$3 and metadata->'dinsides'->>'estado' <> 'anulado'`,
+    [orderId, requests.length ? JSON.stringify(requests.slice(-LOST_REQUESTS_KEPT)) : null, codigo],
+  );
 }
 
 /** PDF de la etiqueta de Dinsides. La URL de Dinsides exige la clave: pasa por el API. */
@@ -607,7 +877,8 @@ export async function dinsidesLabel(input = {}, deps = {}) {
   const { order } = await loadOrder(db, orderId);
   const shipment = shipmentState(order);
   if (!shipment || shipment.estado === 'anulado') throw new DinsidesError('El pedido no tiene un envío vigente en Dinsides.', 404);
-  const row = await accountRow(db, Number(order.company_id ?? shipment.empresaId));
+  const companyId = Number(shipment.empresaId || order.company_id);
+  const row = companyId ? await accountRow(db, companyId) : await linkAccountFor(db, order);
   if (!row) throw new DinsidesError('La empresa del pedido no tiene Dinsides conectado.', 404);
   try {
     const buffer = await clientFor(row, deps).etiqueta(shipment.codigo, formato);
@@ -664,9 +935,27 @@ async function linkAccountFor(db, order) {
   if (rows.length === 1) return rows[0];
   throw new DinsidesError(
     rows.length
-      ? 'El pedido no tiene empresa y hay varias cuentas de Dinsides: asígnale un vendedor antes de asociar.'
+      ? 'El pedido no tiene empresa y hay varias cuentas de Dinsides: asígnale un vendedor.'
       : 'No hay una cuenta de Dinsides conectada. Conéctala en Empresas → Canales → Dinsides.',
     409,
+  );
+}
+
+/**
+ * Cuenta de un envío que ya existe: la que lo creó (`empresaId`), aunque el
+ * pedido no tenga empresa o haya cambiado. Nunca cae a la cuenta de otra.
+ */
+async function accountForShipment(db, order, shipment) {
+  const companyId = Number(shipment?.empresaId);
+  if (!companyId) return linkAccountFor(db, order);
+  const row = await accountRow(db, companyId);
+  if (row?.active) return row;
+  throw new DinsidesError(
+    row
+      ? 'La cuenta de Dinsides de este envío está pausada. Actívala en Empresas → Canales → Dinsides.'
+      : 'La cuenta de Dinsides de este envío ya no está conectada. Conéctala en Empresas → Canales → Dinsides.',
+    424,
+    { code: 'CUENTA_NO_ACTIVA' },
   );
 }
 
@@ -700,7 +989,9 @@ export async function linkDinsidesShipment(input = {}, deps = {}) {
         409,
       );
     }
-    const row = await linkAccountFor(db, order);
+    const row = previous?.codigo === codigo
+      ? await accountForShipment(db, order, previous)
+      : await linkAccountFor(db, order);
     let remote;
     try {
       remote = await clientFor(row, deps).consultarEnvio(codigo);
@@ -765,6 +1056,9 @@ export async function linkDinsidesShipment(input = {}, deps = {}) {
       modo: row.mode,
       referenciaExterna: shipment.referenciaExterna,
     });
+    // Era el envío del alta que quedó sin respuesta.
+    const alta = unconfirmedCreation(order);
+    if (alta && alta.referencia === remote.referencia_externa) await saveUnconfirmedCreation(db, orderId, null);
     // La asociación ya quedó guardada: un error al avanzar se devuelve, no la deshace.
     let advanced = 0;
     let fulfillmentStatus = order.fulfillment_status;
@@ -857,7 +1151,7 @@ async function syncAccountStatuses(db, row, deps) {
      from orders o
      left join order_channel_accounts a on a.id=o.channel_account_id
      left join order_channels ch on ch.id=a.channel_id
-     where coalesce(o.company_id, (o.metadata->'dinsides'->>'empresaId')::int)=$1
+     where coalesce((o.metadata->'dinsides'->>'empresaId')::int, o.company_id)=$1
        and o.metadata ? 'dinsides' and o.metadata->'dinsides'->>'codigo' = any($2::text[])`,
     [row.company_id, [...states.keys()]],
   )).rows;
@@ -869,6 +1163,8 @@ async function syncAccountStatuses(db, row, deps) {
     const needsPayment = estado === 'entregado' && order.payment_status === 'pending'
       && order.channel_code === 'manual' && shipment.cobro?.metodo === 'efectivo' && Number(shipment.cobro.monto) > 0;
     if (!estado || (estado === shipment.estado && !needsPayment)) continue;
+    // Listado leído justo antes de anular: un envío anulado no vuelve a abrirse.
+    if (shipment.estado === 'anulado' && OPEN_STATES.includes(estado)) continue;
     // El listado trae solo el estado actual; el detalle trae las horas reales.
     const remoteTimeline = await Promise.resolve()
       .then(() => client.consultarEnvio(shipment.codigo))
@@ -904,10 +1200,13 @@ export async function applyDinsidesState(db, order, estado, fuente, deps = {}, {
   const cash = shipment.cobro?.metodo === 'efectivo' ? Number(shipment.cobro.monto) : 0;
   const payment = delivered && cash > 0;
   const applyState = estado !== shipment.estado;
-  // Anulado del lado de Dinsides: guarda cuándo (su hora real) y que vino de Dinsides,
-  // como hace la anulación desde Zentofact; sin motivo, que la lista no lo trae.
+  // Anulado visto en Dinsides: guarda cuándo (su hora real) y de dónde vino. Sin
+  // motivo si fue de su lado, que la lista no lo trae.
+  const annulment = estado === 'anulado' && !shipment.anuladoEn && fuente === 'dinsides'
+    ? remoteAnnulment(shipment, estadoEn)
+    : null;
   const cancelled = estado === 'anulado' && !shipment.anuladoEn
-    ? { anuladoEn: estadoEn, ...(fuente === 'dinsides' && !shipment.anuladoPor ? { anuladoPor: 'Dinsides' } : {}) }
+    ? { anuladoEn: estadoEn, ...annulment?.fields }
     : {};
   const patch = applyState ? { estado, estadoEn, ...cancelled } : {};
   const nextFulfillment = delivered ? 'delivered'
@@ -919,7 +1218,7 @@ export async function applyDinsidesState(db, order, estado, fuente, deps = {}, {
          and metadata->'dinsides'->>'estado'=$9 for update
      ), updated as (
        update orders o set
-         metadata = jsonb_set(o.metadata, '{dinsides}', (o.metadata->'dinsides') || $2::jsonb
+         metadata = jsonb_set(o.metadata, '{dinsides}', (o.metadata->'dinsides') - case when $2::jsonb->>'estado'='anulado' then 'anulacionSolicitada' else '' end || $2::jsonb
            || jsonb_build_object('estados', coalesce(o.metadata->'dinsides'->'estados', '[]'::jsonb) || $3::jsonb))
            || case when $5 and current.payment_status='pending'
                        and current.order_status not in ('cancelled', 'failed')
@@ -955,12 +1254,19 @@ export async function applyDinsidesState(db, order, estado, fuente, deps = {}, {
     ],
   );
   if (rowCount === 0) return { shipment, advanced: 0, fulfillmentStatus: order.fulfillment_status };
-  if (applyState) await recordEvent(db, order.id, 'order.dinsides_state', `dinsides.state:${shipment.codigo}:${estado}:${estadoEn}`, actor || null, {
+  if (applyState) await recordEvent(db, order.id, 'order.dinsides_state', `dinsides.state:${shipment.codigo}:${estado}:${estadoEn}`, actor || annulment?.actorUserId || null, {
     codigo: shipment.codigo,
     estado,
     anterior: shipment.estado,
     fuente,
-  });
+    ...(annulment ? {
+      origen: annulment.fields.anuladoOrigen,
+      automatico: annulment.fields.anulacionAutomatica === true,
+      motivoNombre: annulment.fields.motivoAnulacionNombre,
+    } : {}),
+  }, fuente === 'dinsides' ? 'sync' : 'user');
+  // Con el envío cerrado ya no hay anulación que reintentar ni revisar.
+  if (applyState && !OPEN_STATES.includes(estado)) await clearCancellation(db, order.id);
   let advanced = 0;
   let fulfillmentStatus = rows[0]?.fulfillment_status || order.fulfillment_status;
   const trackingUrl = shipment.trackingUrl || dinsidesTrackingUrl(shipment.codigo);
@@ -983,8 +1289,10 @@ export async function applyDinsidesState(db, order, estado, fuente, deps = {}, {
       break;
     }
   }
+  const current = { ...shipment };
+  if (estado === 'anulado') delete current.anulacionSolicitada;
   return {
-    shipment: applyState ? { ...shipment, ...patch, estados: [...timelineOf(shipment), ...entries] } : shipment,
+    shipment: applyState ? { ...current, ...patch, estados: [...timelineOf(shipment), ...entries] } : shipment,
     advanced,
     fulfillmentStatus,
   };
@@ -1161,40 +1469,202 @@ export function autoCancelReason(cancelReasons = []) {
   return (list.find((entry) => /tienda/i.test(entry?.nombre || '')) || list[0])?.codigo || null;
 }
 
+// ── Pedido cancelado → envío anulado ──
+//
+// Mientras el envío siga abierto, `metadata.dinsidesAuto.anulacion` dice cómo va:
+// `pendiente` (se reintenta en `proximoIntento`) o `revision` (Dinsides se negó;
+// no se insiste hasta que cambie el estado del envío, guardado en `estadoEnvio`).
+// Con un alta sin respuesta primero se busca el envío por su referencia; mientras
+// no aparece, `codigo` es null.
+
+const CANCEL_RETRY_MAX_MINUTES = 30;
+const CANCEL_BATCH_BUDGET_MS = 2 * 60_000;
+export const CANCEL_WAIT_MS = 8_000;
+
+/** Espera tras el intento n: 1, 2, 4, 8, 16 y luego 30 minutos. */
+export function cancelRetryDelayMs(attempts) {
+  return Math.min(CANCEL_RETRY_MAX_MINUTES, 2 ** Math.max(0, attempts - 1)) * 60_000;
+}
+
+async function clearCancellation(db, orderId) {
+  await db.query(
+    `update orders set metadata = jsonb_set(metadata, '{dinsidesAuto}',
+       (metadata->'dinsidesAuto') - 'anulacion' - 'anulacionFallida' - 'anulacionError'), updated_at=now()
+     where id=$1 and (metadata->'dinsidesAuto') ?| array['anulacion', 'anulacionFallida', 'anulacionError']`,
+    [orderId],
+  );
+}
+
+/** Solo marca si el pedido sigue cancelado y ese envío sigue abierto: no pisa una anulación que acaba de terminar. */
+async function markCancellation(db, orderId, error, deps) {
+  const current = (await db.query(
+    `select metadata->'dinsides' as shipment, metadata->'dinsidesAuto'->'anulacion' as anulacion from orders where id=$1`,
+    [orderId],
+  )).rows[0];
+  if (!current) return null;
+  // Sin envío abierto solo queda un alta sin confirmar, que no tiene código.
+  const codigo = OPEN_STATES.includes(current.shipment?.estado) ? current.shipment.codigo : null;
+  const previous = current.anulacion && (current.anulacion.codigo ?? null) === codigo && current.anulacion.estado === 'pendiente' ? current.anulacion : null;
+  const intentos = Number(previous?.intentos || 0) + 1;
+  const refused = error instanceof DinsidesError && error.definitive === true;
+  const now = deps.now?.() || new Date();
+  const known = error instanceof DinsidesError;
+  if (!known) console.warn('[dinsides] no se pudo anular el envío del pedido', orderId, redactKey(error?.message || error));
+  const marker = {
+    estado: refused ? 'revision' : 'pendiente',
+    codigo,
+    intentos,
+    error: known ? redactKey(error.message).replace(/ \(request_id [^)]*\)/, '').slice(0, 300) : 'No se pudo completar la anulación por un error interno.',
+    proximoIntento: refused ? null : new Date(now.getTime() + cancelRetryDelayMs(intentos)).toISOString(),
+    ...(refused && codigo ? { estadoEnvio: current.shipment.estado } : {}),
+  };
+  await db.query(
+    `update orders set metadata = metadata || jsonb_build_object('dinsidesAuto',
+       (coalesce(metadata->'dinsidesAuto', '{}'::jsonb) - 'anulacionFallida' - 'anulacionError')
+         || jsonb_build_object('anulacion', $2::jsonb)), updated_at=now()
+     where id=$1 and (order_status='cancelled' or fulfillment_status='cancelled')
+       and case when $3::text is null
+             then (metadata->'dinsidesAuto') ? 'altaSinConfirmar' and not coalesce(metadata->'dinsides'->>'estado' = any($4::text[]), false)
+             else metadata->'dinsides'->>'codigo'=$3 and metadata->'dinsides'->>'estado' = any($4::text[]) end`,
+    [orderId, JSON.stringify(marker), codigo, OPEN_STATES],
+  );
+  return marker;
+}
+
+/** Usuario que canceló el pedido, según su evento; null si lo canceló la tienda o un proceso. */
+async function orderCanceller(db, orderId) {
+  const row = (await db.query(
+    `select u.id, u.name, u.email from order_events e
+     join "user" u on u.id=e.actor_user_id
+     where e.order_id=$1 and e.event_type='order.cancelled'
+     order by e.id desc limit 1`,
+    [orderId],
+  )).rows[0];
+  return row ? { actor: row.email || row.name || row.id, actorName: row.name || null, actorUserId: row.id } : null;
+}
+
+function hasCancellableShipment(order) {
+  return OPEN_STATES.includes(shipmentState(order)?.estado);
+}
+
+function needsCancellation(order) {
+  return hasCancellableShipment(order) || Boolean(unconfirmedCreation(order));
+}
+
 /**
- * Pedido cancelado con envío todavía `registrado` (Dinsides aún no lo recoge):
- * se anula en Dinsides para que no salga el courier ni se cobre. Si ya lo
- * tiene Dinsides queda para el operador.
+ * Anula en Dinsides el envío abierto de un pedido cancelado. No lanza por fallos
+ * de Dinsides: deja la marca y devuelve `cancelled`, `failed` o `skipped`.
+ */
+export async function cancelShipmentOfCancelledOrder(input = {}, deps = {}) {
+  const orderId = parseId(input.orderId, 'Pedido');
+  const pool = deps.db || await defaultPool();
+  try {
+    return await withOrderLock(pool, orderId, async (db) => {
+      let { order } = await loadOrder(db, orderId);
+      if (!(order.order_status === 'cancelled' || order.fulfillment_status === 'cancelled') || !needsCancellation(order)) return 'skipped';
+      const alta = unconfirmedCreation(order);
+      const adopting = !hasCancellableShipment(order);
+      const row = await accountForShipment(db, order, adopting ? alta : shipmentState(order));
+      assertLiveWritesAllowed(row, deps.env);
+      if (adopting) {
+        order = await adoptUnconfirmedCreation(db, order, alta, row, deps);
+        if (!hasCancellableShipment(order)) return shipmentState(order)?.estado === 'anulado' ? 'cancelled' : 'skipped';
+      }
+      const shipment = shipmentState(order);
+      const motivo = autoCancelReason(row.cuenta?.motivos_anulacion);
+      if (!motivo) {
+        throw new DinsidesError('La cuenta de Dinsides no tiene motivos de anulación. Actualízala en Empresas → Canales → Dinsides.', 424, { code: 'SIN_MOTIVOS' });
+      }
+      const canceller = await orderCanceller(db, orderId)
+        || { actor: input.actor || AUTO_ACTOR, actorName: input.actorName || null, actorUserId: input.actorUserId || input.actor || AUTO_ACTOR };
+      await annulWithLock(db, order, row, {
+        ...canceller,
+        motivo,
+        detalle: 'Pedido cancelado',
+        automatic: true,
+        source: input.source || 'system',
+        // Otra clave si cambia el motivo o el estado: con la misma, Dinsides repetiría la respuesta anterior.
+        idempotencyKey: `zf-dinsides-anular-${shipment.codigo}-${motivo}-${shipment.estado}`,
+      }, deps);
+      return 'cancelled';
+    });
+  } catch (error) {
+    // Un worker fuera de producción no toca los envíos reales ni su marca.
+    if (error?.code === 'ENVIO_REAL_BLOQUEADO' && input.source !== 'user') return 'skipped';
+    await markCancellation(pool, orderId, error, deps);
+    return 'failed';
+  }
+}
+
+/**
+ * Anula en Dinsides los envíos abiertos de pedidos cancelados. Dinsides decide
+ * si el estado lo permite. Cada pedido lleva su propia espera entre intentos:
+ * uno que falla no frena a los demás.
  */
 export async function autoCancelDinsidesShipments(deps = {}) {
   const db = deps.db || await defaultPool();
-  const accounts = (await db.query('select company_id, mode, cuenta from dinsides_accounts where active')).rows;
   const summary = { cancelled: 0, failed: 0 };
-  for (const account of accounts) {
-    try { assertLiveWritesAllowed(account, deps.env); } catch { continue; }
-    const motivo = autoCancelReason(account.cuenta?.motivos_anulacion);
-    if (!motivo) continue;
-    const orders = (await db.query(
-      `select id from orders
-       where coalesce(company_id, (metadata->'dinsides'->>'empresaId')::int)=$1
-         and (order_status='cancelled' or fulfillment_status='cancelled')
-         and metadata->'dinsides'->>'estado' = 'registrado'
-         and coalesce(metadata->'dinsidesAuto'->>'anulacionFallida', 'false') <> 'true'
-       limit $2`,
-      [account.company_id, AUTO_BATCH],
-    )).rows;
-    for (const { id } of orders) {
-      try {
-        await (deps.cancel || cancelDinsidesShipment)({ orderId: id, motivo, detalle: 'Pedido cancelado', actor: AUTO_ACTOR }, deps);
-        summary.cancelled += 1;
-      } catch (error) {
-        if (error instanceof DinsidesError && error.status === 409 && /Ya se está/.test(error.message)) continue;
-        await markAuto(db, id, { anulacionFallida: true, anulacionError: String(error?.message || error).slice(0, 300) });
-        summary.failed += 1;
-      }
+  const accounts = (await db.query('select company_id, mode from dinsides_accounts')).rows;
+  const blocked = accounts.filter((account) => {
+    try { assertLiveWritesAllowed(account, deps.env); return false; } catch { return true; }
+  }).map((account) => Number(account.company_id));
+  const orders = (await db.query(
+    `select o.id
+     from orders o
+     cross join lateral (
+       select o.metadata->'dinsides' as envio, o.metadata->'dinsidesAuto'->'anulacion' as anulacion,
+         o.metadata->'dinsidesAuto'->'altaSinConfirmar' as alta,
+         coalesce(o.metadata->'dinsides'->>'estado' = any($1::text[]), false) as abierto
+     ) m
+     where (o.order_status='cancelled' or o.fulfillment_status='cancelled')
+       and (m.abierto or m.alta is not null)
+       and not (coalesce((case when m.abierto then m.envio else m.alta end->>'empresaId')::int, o.company_id, 0) = any($2::int[]))
+       and (m.anulacion is null
+         or m.anulacion->>'codigo' is distinct from case when m.abierto then m.envio->>'codigo' end
+         or case m.anulacion->>'estado'
+              when 'revision' then m.abierto and m.anulacion->>'estadoEnvio' is distinct from m.envio->>'estado'
+              else coalesce((m.anulacion->>'proximoIntento')::timestamptz <= $3::timestamptz, true) end)
+     order by (m.anulacion->>'proximoIntento')::timestamptz nulls first, o.id
+     limit $4`,
+    [OPEN_STATES, blocked, (deps.now?.() || new Date()).toISOString(), AUTO_BATCH],
+  )).rows;
+  const deadline = Date.now() + CANCEL_BATCH_BUDGET_MS;
+  for (const { id } of orders) {
+    // Con Dinsides caído cada intento tarda: el resto sigue en la próxima vuelta.
+    if (Date.now() > deadline) break;
+    try {
+      const outcome = await cancelShipmentOfCancelledOrder({ orderId: id }, deps);
+      if (outcome !== 'skipped') summary[outcome] += 1;
+    } catch (error) {
+      summary.failed += 1;
+      console.warn('[dinsides] no se pudo registrar la anulación del pedido', id, redactKey(error?.message || error));
     }
   }
   return summary;
+}
+
+/**
+ * Cancela una venta registrada y, con la cancelación ya confirmada en la base,
+ * anula su envío. Espera a Dinsides como mucho `CANCEL_WAIT_MS`: si falla o
+ * tarda, el pedido queda cancelado y el worker termina la anulación.
+ */
+export async function cancelManualOrderWithShipment(orderIdValue, input = {}, deps = {}) {
+  const orderId = parseId(orderIdValue, 'Pedido');
+  const order = await (deps.cancelOrder || cancelManualOrder)(orderId, { actorUserId: input.actorUserId, ownerUserId: input.ownerUserId });
+  if (!order || !needsCancellation(order)) return order;
+  try {
+    const db = deps.db || await defaultPool();
+    const attempt = cancelShipmentOfCancelledOrder({ ...input, orderId, source: 'user' }, deps)
+      .catch((error) => { console.warn('[dinsides] anulación al cancelar el pedido', orderId, redactKey(error?.message || error)); });
+    let timer;
+    const timeout = new Promise((resolve) => { timer = setTimeout(resolve, deps.waitMs ?? CANCEL_WAIT_MS, 'timeout'); });
+    const outcome = await Promise.race([attempt, timeout]).finally(() => clearTimeout(timer));
+    if (outcome === 'timeout') await markCancellation(db, orderId, new DinsidesError('Dinsides está tardando en responder.', 504), deps);
+    return await (deps.getOrder || getOrder)(orderId) || order;
+  } catch (error) {
+    console.warn('[dinsides] pedido cancelado; el envío queda para el worker', orderId, redactKey(error?.message || error));
+    return order;
+  }
 }
 
 export function dinsidesWorkerLoops() {
@@ -1204,8 +1674,20 @@ export function dinsidesWorkerLoops() {
       name: 'dinsides-automatico',
       intervalMs: AUTO_EVERY_MS,
       work: async () => {
-        const manualCreated = await createScheduledManualDinsidesShipments();
-        const result = { manualCreated, ...await autoCreateDinsidesShipments(), ...await autoCancelDinsidesShipments() };
+        // Un fallo al crear no impide anular los cancelados.
+        const step = (name, run) => run().catch((error) => {
+          console.warn(`[dinsides] ${name}:`, redactKey(error?.message || error));
+          return null;
+        });
+        const manualCreated = await step('ventas programadas', createScheduledManualDinsidesShipments);
+        const created = await step('envío automático', autoCreateDinsidesShipments);
+        const cancelled = await step('anulación automática', autoCancelDinsidesShipments);
+        const result = {
+          manualCreated,
+          ...created,
+          cancelled: cancelled?.cancelled || 0,
+          failed: (created?.failed || 0) + (cancelled?.failed || 0),
+        };
         if (Object.values(result).some(Boolean)) console.log('[dinsides] automático:', JSON.stringify(result));
         return result;
       },

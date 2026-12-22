@@ -594,7 +594,11 @@ test('anulado en Dinsides: la sincronización guarda anuladoEn con la hora real 
     estadoEn: '2026-12-11T17:19:58-05:00',
     anuladoEn: '2026-12-11T17:19:58-05:00',
     anuladoPor: 'Dinsides',
+    anuladoOrigen: 'dinsides',
   });
+  const event = db.queries.find((entry) => /insert into order_events/.test(entry.sql) && entry.params[1] === 'order.dinsides_state');
+  assert.equal(JSON.parse(event.params[4]).origen, 'dinsides');
+  assert.equal(event.params[5], 'sync');
 });
 
 test('anulado en Dinsides: applyDinsidesState no pisa un anuladoEn existente y lo refleja en el envío', async () => {
@@ -903,7 +907,7 @@ test('sincronizar: una venta registrada guarda el estado de Dinsides sin avanzar
   assert.deepEqual(steps, []);
   assert.deepEqual(JSON.parse(stateUpdates(db)[0].params[1]), { estado: 'entregado', estadoEn: NOW_ISO });
   const sync = db.queries.find((entry) => /metadata->'dinsides'->>'codigo' = any/.test(entry.sql));
-  assert.match(sync.sql, /coalesce\(o\.company_id, \(o\.metadata->'dinsides'->>'empresaId'\)::int\)=\$1/);
+  assert.match(sync.sql, /coalesce\(\(o\.metadata->'dinsides'->>'empresaId'\)::int, o\.company_id\)=\$1/);
 });
 
 function manualSale(overrides = {}) {
